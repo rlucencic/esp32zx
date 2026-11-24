@@ -272,6 +272,10 @@ traps, debugging options and the lessons learned along the way.
   aside): disk protections that measure it fail. `.SCL` is read-only.
 - No `.STX`/`.CSW` tapes; TZX CSW blocks are skipped.
 
+## Roadmap
+
+See [TODO.md](TODO.md) for proposed work and how to verify it.
+
 ## Credits
 
 - [Fuse](https://fuse-emulator.sourceforge.net/) and libspectrum, the
