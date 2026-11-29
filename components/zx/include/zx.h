@@ -194,8 +194,12 @@ void zx_keys_up(void);
  */
 int zx_ascii_key(char c, bool *caps, bool *symbol);
 
-/* Type text, one key every few frames. Replaces what's still queued. */
+/* Type text, one key every few frames, after what's still being typed (256
+ * characters waiting at most: the rest left out)
+ */
 void zx_type(const char *text);
+/* Whether a key of typed text is still to come or still down */
+bool zx_typing(void);
 
 enum {
     ZX_JOY_RIGHT = 0x01, ZX_JOY_LEFT = 0x02, ZX_JOY_DOWN = 0x04, ZX_JOY_UP = 0x08,

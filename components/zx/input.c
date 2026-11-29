@@ -80,11 +80,20 @@ bool input_kempston_present(void)
 
 /* ---- Typing ---- */
 
-#define TYPE_MAX    256
+#define TYPE_MAX    256         /* power of two */
+#define FLAGS       23611       /* the ROM's FLAGS: bit 5, a key it hasn't taken yet */
+#define TYPE_WAIT   50          /* frames at most for the ROM to take a key */
 
+/* The text to type: zx_type() adds at s_type_in, the emulation types from
+ * s_type_out (counts that run on); s_type_frame: the frames into the
+ * character at s_type_out, s_type_wait: the frames it waited for the ROM
+ * to take the last key; s_rom_takes: false once the ROM didn't (a game
+ * reading the keyboard itself: no more waiting till the ROM takes one)
+ */
 static char s_type[TYPE_MAX];
-static volatile int s_type_len;
-static int s_type_pos, s_type_frame;
+static uint32_t s_type_in, s_type_out;
+static int s_type_frame, s_type_wait;
+static bool s_rom_takes = true;
 
 /* Key numbers by character: plain, with CAPS SHIFT, with SYMBOL SHIFT */
 static const char s_plain[64] = {
@@ -122,16 +131,23 @@ int zx_ascii_key(char c, bool *caps, bool *symbol)
 void zx_type(const char *text)
 {
     LOCK();
-    size_t n = strlen(text);
-    if (n >= TYPE_MAX) {
-        n = TYPE_MAX - 1;
+    uint32_t in = s_type_in;
+    for (; *text && in - __atomic_load_n(&s_type_out, __ATOMIC_ACQUIRE) < TYPE_MAX; text++) {
+        s_type[in++ % TYPE_MAX] = *text;
     }
-    memcpy(s_type, text, n);
-    s_type[n] = 0;
-    s_type_len = n;
-    s_type_pos = 0;
-    s_type_frame = 0;
+    __atomic_store_n(&s_type_in, in, __ATOMIC_RELEASE);
     UNLOCK();
+}
+
+bool zx_typing(void)
+{
+    return __atomic_load_n(&s_type_in, __ATOMIC_ACQUIRE) != __atomic_load_n(&s_type_out, __ATOMIC_ACQUIRE);
+}
+
+static void type_next(void)
+{
+    __atomic_store_n(&s_type_out, s_type_out + 1, __ATOMIC_RELEASE);
+    s_type_frame = 0;
 }
 
 static inline void matrix_set(int key, bool down)
@@ -141,21 +157,33 @@ static inline void matrix_set(int key, bool down)
 }
 
 /* Each character: keys down for 3 frames, up for 3 (the ROM scans 50 times
- * a second and wants a key let go before it repeats)
+ * a second and wants a key let go before it repeats). A key waits till the
+ * ROM has taken the last one (its one-key LAST-K: the editor busy with a
+ * line after ENTER took no keys, and the next ones overwrote each other).
  */
 static void type_frame(void)
 {
-    if (s_type_pos >= s_type_len) {
+    if (s_type_out == __atomic_load_n(&s_type_in, __ATOMIC_ACQUIRE)) {
         return;
     }
     bool caps, symbol;
-    int key = zx_ascii_key(s_type[s_type_pos], &caps, &symbol);
-    int phase = s_type_frame++;
+    int key = zx_ascii_key(s_type[s_type_out % TYPE_MAX], &caps, &symbol);
     if (key < 0) {
-        s_type_pos++;
-        s_type_frame = 0;
+        type_next();
         return;
     }
+    if (s_type_frame == 0) {
+        if (!(zx_peek(FLAGS) & 0x20)) {
+            s_rom_takes = true;
+        } else if (s_rom_takes && s_type_wait < TYPE_WAIT) {
+            s_type_wait++;
+            return;
+        } else {
+            s_rom_takes = false;
+        }
+        s_type_wait = 0;
+    }
+    int phase = s_type_frame++;
     if (phase == 0) {
         if (caps) {
             matrix_set(ZX_KEY_CAPS, true);
@@ -169,8 +197,7 @@ static void type_frame(void)
         matrix_set(ZX_KEY_CAPS, false);
         matrix_set(ZX_KEY_SYMBOL, false);
     } else if (phase >= 6) {
-        s_type_pos++;
-        s_type_frame = 0;
+        type_next();
     }
 }
 

@@ -61,7 +61,8 @@ Console commands: the shared ones (`s` `L` `r` `F` `t` `i`, see
 `emu/console.h`; `F <d> +` makes the model's kind of blank disk, or an
 empty tape in drive 2) and the Spectrum's (`main/main.c`): `k <n>` tap key
 number n (half-row * 8 + bit, 48 = ENTER, 56 = SPACE, 0 = CAPS SHIFT),
-`K <n> 0|1`, `T <text>` type (`\n` = ENTER), `j <bits>` joystick, `P` tape
+`K <n> 0|1`, `T <text>` type (`\n` = ENTER; after what's still being
+typed, each key once the ROM has taken the last), `j <bits>` joystick, `P` tape
 play/stop, `W` rewind, `R <model>` restart as 0 128K, 1 +2, 2 +3.
 
 ## M5Stack Tab5
@@ -186,9 +187,16 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
 - **Loader detection**: a loader reads EAR >1000 times a frame, a game its
   keys a few dozen. The tape plays after 3 such frames while stopped, and
   pauses after 2 s without (when it started that way).
-- In host scripts: the 128 and +3 editors use the first key after a report
-  to clear it, and NEW goes back to the start-up menu; the +3 waits for a
+- In host scripts: NEW goes back to the start-up menu; the +3 waits for a
   key after a disk SAVE; give disk commands ~200 frames.
+- **Typing waits for the ROM to take each key** (FLAGS bit 5, 23611: set by
+  the interrupt's KEYBOARD with a new key in LAST-K, cleared by the editor
+  taking it). The ROM holds one key: the 128 editor, busy with a line after
+  ENTER or clearing a report, took none for longer than a key's 6 frames,
+  the next overwrote it ("first key after a report lost", "20 P" of a
+  second line gone). Up to a second a key; a game that reads the keyboard
+  itself leaves the bit set: after one such second no more waiting till
+  the ROM takes a key again.
 
 ## Testing
 
