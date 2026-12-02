@@ -1,4 +1,5 @@
 # Host build of the Spectrum core: make -C components/zx/host
+#   make -C components/zx/host snaptest: the snapshot fixtures (tools/snapcheck.py)
 #   build/zx_host <128|plus2|plus3> [frames] [out.ppm]   (see host_main.c)
 # The Z80 core, the uPD765 and diskspace's CP/M and TR-DOS counters are esp32emu's
 ZX        := ..
@@ -38,7 +39,12 @@ $(BUILD)/%.o: $(SPACE)/%.c $(SPACE)/include/diskspace.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# 128K snapshot fixtures (tools/snapcheck.py makes them): SNA, Z80 v1-v3, the
+# +3's 1FFDh; the picture, the paged bank's marker and the AY's tone checked
+snaptest: $(BUILD)/zx_host
+	python3 ../../../tools/snapcheck.py test $(BUILD)/zx_host $(abspath ../../../roms)
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean
+.PHONY: all clean snaptest

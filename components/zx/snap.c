@@ -90,6 +90,13 @@ static bool load_sna(const uint8_t *f, long size)
     if (!set_paging(p7ffd, 0)) {
         return false;
     }
+    /* taken inside TR-DOS: its ROM paged in (a Beta 128 has one: not the +3) */
+    if (x[3] == 1) {
+        if (zx.cfg.trdos == NULL) {
+            return false;
+        }
+        zx.trdos_active = true;
+    }
     int paged = p7ffd & 7;
     memcpy(bank(5), ram, 0x4000);
     memcpy(bank(2), ram + 0x4000, 0x4000);
@@ -127,7 +134,7 @@ static long unpack(const uint8_t *src, long avail, uint8_t *dst, long len)
     return i;
 }
 
-static bool load_z80(const uint8_t *f, long size)
+static bool load_z80(const uint8_t *f, long size, bool *ay)
 {
     if (size < 30) {
         return false;
@@ -209,6 +216,7 @@ static bool load_z80(const uint8_t *f, long size)
         ay_write(h[39 + r]);
     }
     ay_select(h[38]);
+    *ay = true;
     long pos = 32 + extra;
     while (pos + 3 <= size) {
         uint16_t len = le16(f + pos);
@@ -284,12 +292,17 @@ bool zx_snapshot_load(const char *path)
     z80.halted = 0;
     z80.ei_delay = 0;
     zx.trdos_active = false;
+    bool ay = false;
     if (has_ext(path, ".sna")) {
         ok = (size == SNA_48K || size >= SNA_128K) && load_sna(f, size);
     } else {
-        ok = load_z80(f, size);
+        ok = load_z80(f, size, &ay);
     }
     free(f);
+    if (ok && !ay) {
+        /* no AY state in it (SNA, Z80 v1): silent, not what played before */
+        ay_reset();
+    }
     if (!ok) {
         memcpy(zx.cfg.ram, saved, ZX_RAM_SIZE);
         z80 = cpu;

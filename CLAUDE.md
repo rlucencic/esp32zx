@@ -141,7 +141,10 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   sector; +3DOS's directory by the disk specification (none: the +3's
   173K format) or, with &41/&C1 sector IDs, the CPC's formats.
 - `snap.c`: SNA 48K/128K, Z80 v1-v3 (Pentagon, Scorpion ... refused);
-  48K snapshots get `$7FFD` = $30 (+3: `$1FFD` = $04).
+  48K snapshots get `$7FFD` = $30 (+3: `$1FFD` = $04). A 128K SNA taken
+  inside TR-DOS (its byte 49182) pages TR-DOS in (refused without a
+  Beta 128: the +3). One without AY state (SNA, Z80 v1) resets the AY:
+  loaded over a running machine, the last snapshot's tone played on.
 - `input.c`: queue, matrix, typing (3 frames down, 3 up), joystick types.
 
 ## Persistent state
@@ -217,21 +220,41 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   reset`), `ZX_STATUS=<n>`, `ZX_TRACE=<pc>[:<n>]` + `ZX_TRACE_FRAME` +
   `ZX_RING=<n>` (the n instructions before), `ZX_WAV`, `ZX_QUIET`,
   `ZX_BETALOG` (WD1793 commands), `ZX_NOACCEL`.
+- **Snapshot fixtures**: `make -C components/zx/host snaptest`
+  (`tools/snapcheck.py test`; `snapcheck.py make <dir>` writes them):
+  made, not taken from software. Each RAM bank n has the marker 40h + n
+  at 2000h, bank 5's screen blue paper, bank 7's green, and a program in
+  bank 2 at 8000h puts the marker at E000h (the paged bank's) on the
+  border; the Z80 v2/v3 ones play a tone on the AY's channel A. Checked:
+  the screen shown, the border, `peek E000`, the recorded tone, 1FFDh.
+  SNA 128K (bank 3, the shadow screen), Z80 v3 compressed (bank 6,
+  shadow, 438 Hz), v2 (bank 4, the normal screen, 219 Hz), v3 on the +3
+  (1FFDh = 04h, 292 Hz), v1 48K; and a snapshot without AY state after
+  one with a tone (silent). Each part of `snap.c` taken out fails its
+  cases (the shadow-screen bit, the AY registers, the AY reset).
 - Verified on the host: all three models boot to their menus; 128 BASIC
   program, BORDER, BEEP (529 Hz, 0.19 s for `BEEP 0.2,12`); SAVE/LOAD
   through the traps and LOAD in real time; +3 SAVE/CAT/LOAD on a blank
   disk; TR-DOS boot, SAVE, LIST on a blank TRD; tapes: Cybernoid, Exolon,
   Nebulus (Hewson), Arkanoid (Speedlock 2), Renegade 128K (Speedlock 4)
   load and run; Turrican and Rainbow Islands load (long real-time loads,
-  not watched to the end); snapshots: 48K SNA, Z80 v1 and v2.
+  not watched to the end); snapshots: 48K SNA, Z80 v1 and v2; the 128K
+  fixtures (`snaptest`, 2026-12-02).
 - On the board: 128K menu at 100% speed; Exolon from a TZX uploaded through
   the web page, in game at 100%; +3 SAVE/CAT on a blank disk made with
   `F 0 +` (written back to the SD card); TR-DOS boot, SAVE, LIST; the Disks
   page (four drives in one row each), Insert lists by drive, a Z80 snapshot
-  inserted from the setup screen.
+  inserted from the setup screen. The 128K snapshot fixtures on the Tab5
+  (2026-12-02): each inserted through the web API while running (the
+  setup screen's Disks page calls the same `insert()`), the web page's
+  Memory, Screen and Sound rows as expected (7FFD, the shadow screen,
+  the border, the AY's tone), the pictures the host's pixel for pixel;
+  a restart (`R 0`) with Z80 v3 still in the Snapshot drive loads it
+  again; the +3 fixture on the +3 with 1FFDh = 04h. The board showed
+  the AY playing on into a 48K snapshot: fixed (`snap.c`).
 - Not verified yet: sound on the speaker, a BLE keyboard on the Spectrum,
   the web page's drop area with ZIPs, a +3 game disk, TRD/SCL game disks,
-  128K snapshots.
+  a game's 128K snapshot (the fixtures are made ones).
 - **Free disk space** (`space.c`): host, CAT's and LIST's own figures;
   Tab5 (2026-10-21): a blank TR-DOS disk 651264 (2544 sectors).
 
