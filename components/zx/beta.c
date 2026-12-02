@@ -12,9 +12,11 @@
  *
  * Images: .TRD (the sectors in order: 256 bytes, 16 to a track, the sides
  * of a cylinder one after the other) and .SCL (files, turned into a TRD in
- * memory, read-only). Data is ready at once; the index pulse comes five
- * times a second. Writes are kept by sector and go back with
- * zx_disk_flush().
+ * memory, read-only). Data is ready at once, but a sector waits for the
+ * CPU only while it passes the head: a byte not taken within that time is
+ * lost data, and the chip goes on to the next sector (see
+ * check_lost_data()). The index pulse comes five times a second. Writes
+ * are kept by sector and go back with zx_disk_flush().
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,6 +33,10 @@
 #define ALL_SECTORS     (CYLS * SIDES * SECTORS)
 #define ROTATION_T      (ZX_CLOCK_HZ / 5)
 #define INDEX_T         (ZX_CLOCK_HZ / 250)     /* 4 ms */
+/* A sector going past the head (12.5 ms): a byte not taken (or given) by
+ * then, the sector's rest is lost data
+ */
+#define SECTOR_PASS_T   (ROTATION_T / SECTORS)
 #define RAW_TRACK       6400
 
 typedef struct {
@@ -59,6 +65,8 @@ static struct {
     uint8_t id[6];
     uint8_t *raw;                       /* write track */
     uint64_t index_deadline;            /* write track: the first byte before this */
+    uint64_t drq_at;                    /* read/write sector: when this byte was ready */
+    bool lost;                          /* ... and a sector's bytes went by untaken */
     int id_index;
     zx_disk_status_t stat;
     int light_frames;
@@ -515,6 +523,7 @@ static void start_sector(void)
     w.buf = p;
     w.len = SECTOR_SIZE;
     w.pos = 0;
+    w.drq_at = zx_now();
     w.busy = true;
     w.drq = true;
     w.intrq = false;
@@ -538,7 +547,7 @@ static void sector_done(void)
         start_sector();
         return;
     }
-    done(0);
+    done(w.lost ? ST_LOST : 0);
 }
 
 /* FORMAT: the raw track written; its sectors from the ID and data marks */
@@ -613,6 +622,7 @@ static void command(uint8_t cmd)
         w.type = 2;
         w.write = cmd & 0x20;
         w.multi = cmd & 0x10;
+        w.lost = false;
         start_sector();
         break;
     case 6:                             /* READ ADDRESS */
@@ -672,12 +682,23 @@ bool beta_port(uint16_t port)
 
 /* WRITE TRACK with no byte written by the index pulse ends at once, writing
  * nothing (TR-DOS sends a stray one: its seek helper ORs in whatever is
- * in B)
+ * in B). READ/WRITE SECTOR with a byte not taken while the sector passes:
+ * the rest of it lost (a write's as zeros), and the chip goes on (a
+ * multiple command's next sector, or the end, LOST DATA): Chase H.Q.'s
+ * ZX-Masters disk sends a multiple READ SECTOR through TR-DOS's routine
+ * for seeks, which waits for INTRQ without reading a byte.
  */
 static void check_lost_data(void)
 {
     if (w.busy && w.type == 3 && w.write && w.pos == 0 && zx_now() >= w.index_deadline) {
         done(ST_LOST);
+    }
+    if (w.busy && w.type == 2 && w.drq && zx_now() - w.drq_at >= SECTOR_PASS_T) {
+        if (w.write) {
+            memset(w.buf + w.pos, 0, w.len - w.pos);    /* the chip writes zeros */
+        }
+        w.lost = true;
+        sector_done();
     }
 }
 
@@ -714,6 +735,7 @@ uint8_t beta_in(uint16_t port)
     case 0x7F:
         if (w.drq && !w.write) {
             w.data = w.buf[w.pos++];
+            w.drq_at = zx_now();
             if (w.pos >= w.len) {
                 if (w.type == 2) {
                     sector_done();
@@ -744,6 +766,7 @@ void beta_out(uint16_t port, uint8_t v)
         w.data = v;
         if (w.drq && w.write) {
             w.buf[w.pos++] = v;
+            w.drq_at = zx_now();
             if (w.pos >= w.len) {
                 if (w.type == 2) {
                     sector_done();

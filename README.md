@@ -88,6 +88,8 @@ core this one shares with the CPC, the C128 and the MSX.
   A: boots TR-DOS
 - **New blank disks**, formatted for the model: 640 KB TR-DOS or 173 KB +3
 - Disk writes go back to the SD card a second after they happen
+- Protected disks load: Speedlock +3 (Ocean's +3 games, its weak sector),
+  loaders that leave the WD1793's data untaken (lost data, as on the chip)
 
 **Snapshots**
 - **`.SNA`** (48K and 128K) and **`.Z80`** (versions 1 to 3, compressed or

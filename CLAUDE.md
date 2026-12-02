@@ -132,7 +132,9 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   at its start; pauses: an edge, 1 ms, then low; a stop or the end adds
   the closing edge), traps, loader detection, edge-loop acceleration.
 - `beta.c`: WD1793 (types I-IV, no rotation timing except the index pulse:
-  4 ms every 200 ms from the T-state clock), TRD in memory as
+  4 ms every 200 ms from the T-state clock, and a sector's pass, 12.5 ms:
+  a READ/WRITE SECTOR byte not taken by then is lost data, the chip goes
+  on, a write's rest zeros), TRD in memory as
   [cyl][side][sector] (one-sided images spread out), SCL turned into a TRD
   (read-only), writes by sector, FORMAT parsed from the raw track; and the
   `zx_disk_*` calls for both kinds of drive (by extension).
@@ -200,6 +202,22 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   second line gone). Up to a second a key; a game that reads the keyboard
   itself leaves the bit set: after one such second no more waiting till
   the ROM takes a key again.
+- **A WD1793 sector doesn't wait for the CPU**: ZX-Masters' Chase H.Q.
+  (TRD) sends a multiple READ SECTOR ($98) through TR-DOS's seek routine,
+  which only waits for INTRQ and never reads a byte. Ours held DRQ until
+  the data was taken, and it hung on a black screen. A real chip marks
+  LOST DATA as each sector passes and carries on to the track's last
+  sector: `check_lost_data()` (2026-12-02).
+- **Speedlock +3 reads a weak sector five times** (Ocean's +3 disks,
+  1987-88: Batman The Caped Crusader, Robocop): track 0's sector 2 has a
+  CRC error and a second half that reads differently each time. A DSK
+  holds one copy, and the loader hung on identical reads. esp32emu's
+  uPD765 now gives that half fresh bytes on each read when track 0 says
+  "SPEEDLOCK +3 DISC PROTECTION" (2026-12-02).
+- **Some TR-DOS releases need a General Sound card** (port $BB, the
+  Russian sound card, not emulated): ZX-Masters' Chase H.Q. ("This game
+  only for 466K G.S.!!!!", both menu choices) and Zynaps (polls $BB at
+  $C2E9). Not an emulator fault; Ocean's +3 Chase H.Q. runs.
 
 ## Testing
 
@@ -219,7 +237,35 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   <path>|play|stop|rewind | snap <path> | peek <hex> | dump <file> |
   reset`), `ZX_STATUS=<n>`, `ZX_TRACE=<pc>[:<n>]` + `ZX_TRACE_FRAME` +
   `ZX_RING=<n>` (the n instructions before), `ZX_WAV`, `ZX_QUIET`,
-  `ZX_BETALOG` (WD1793 commands), `ZX_NOACCEL`.
+  `ZX_BETALOG` (WD1793 commands), `ZX_NOACCEL`. Script lines run in file
+  order: keep them sorted by frame (a line before a later one waits for
+  it: screenshots listed after the keys all came out at the last key's
+  frame).
+- **Disk games** (TOSEC images, the user's Drive; host, 2026-12-02).
+  Each reaches its checkpoint the same way every run. Host key numbers
+  are half-row x 8 + bit: ENTER 48, SPACE 56, '0' 32, '1' 24, '2' 25.
+  - +3 (DSK, the menu's Loader by ENTER at 200):
+    - Batman The Caped Crusader (Speedlock +3): '1' at 1700 and 2700,
+      '0' at 3000, SPACE at 3300; in the Batcave.
+    - Robocop (Speedlock +3): '1' at 1300, 1600, 1900, SPACE held at
+      2200; in play.
+    - Rick Dangerous (fire is ENTER): ENTER at 1200 (the story), 1700;
+      level 1 by ~1800.
+    - Chase H.Q.: ENTER at 2000 (the options), '1' at 2300 (Sinclair
+      joystick: gear is '0'), '0' at 2710; Stage 1's briefing.
+  - TR-DOS (the 128 with a Beta 128):
+    - Krakout (TRD, boots itself): '0' at 2400; in play (Game Over by
+      3600, untouched).
+    - Dizzy VII (SCL): `r"dizzy7"` + ENTER at 300, '1' at 2000 and
+      2600; in play.
+    - Flying Shark (SCL): `r"F.SHARK="` + ENTER at 300, SPACE at 1500
+      (the intro), '2' at 2100 (Normal), '0' at 2710; in play by 3600.
+    - Chase H.Q. and Zynaps (ZX-Masters, TRD): General Sound only (the
+      lessons).
+  - Saves: a blank +3 disk (`SAVE "test"`, reopened: `LOAD`, `LIST`);
+    a blank TRD (`SAVE "hello"`, reopened: LIST shows it, 2543 sectors
+    free); an SCL refuses ("Read Only Trk 5 sec 5", the image
+    unchanged). A game disk is no place for one: Rick's has 0K free.
 - **Snapshot fixtures**: `make -C components/zx/host snaptest`
   (`tools/snapcheck.py test`; `snapcheck.py make <dir>` writes them):
   made, not taken from software. Each RAM bank n has the marker 40h + n
@@ -252,9 +298,20 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   a restart (`R 0`) with Z80 v3 still in the Snapshot drive loads it
   again; the +3 fixture on the +3 with 1FFDh = 04h. The board showed
   the AY playing on into a 48K snapshot: fixed (`snap.c`).
+  Disk games on the Tab5 (2026-12-02), the host's keys at the host's
+  frames (the console's `i` counts them from the restart): Batman (+3,
+  Speedlock +3) in the Batcave at 3600 and 4500, Chase H.Q. (TRD, lost
+  data) at its options then its G.S. line, Flying Shark (SCL) at its
+  title and in play: the pictures the host's pixel for pixel, but for
+  Shark in play (its key 2 frames later). Before such a run, eject the
+  Snapshot drive (`DELETE /api/drive/4`): a snapshot left there loads at
+  every start and took over each restart. Insert after restarting as the
+  model (a .dsk only goes into a +3, a TRD into a 128), then restart
+  again with it in A:.
 - Not verified yet: sound on the speaker, a BLE keyboard on the Spectrum,
-  the web page's drop area with ZIPs, a +3 game disk, TRD/SCL game disks,
-  a game's 128K snapshot (the fixtures are made ones).
+  the web page's drop area with ZIPs, a game's 128K snapshot (the
+  fixtures are made ones), saves to a game's own disk (the ones here
+  have no room).
 - **Free disk space** (`space.c`): host, CAT's and LIST's own figures;
   Tab5 (2026-10-21): a blank TR-DOS disk 651264 (2544 sectors).
 
