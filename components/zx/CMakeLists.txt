@@ -10,7 +10,7 @@ idf_component_register(SRCS "zx.c"
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "."
                        REQUIRES z80 upd765
-                       PRIV_REQUIRES diskspace)
+                       PRIV_REQUIRES diskspace esp_rom)
 
 # Runs in the emulation loop. Jump tables for the switches (the IDF turns
 # them off for code that may run with the flash cache disabled; the

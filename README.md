@@ -73,12 +73,15 @@ core this one shares with the CPC, the C128 and the MSX.
 
 **Tapes**
 - **`.TAP` and `.TZX`** (standard, turbo, pure tone, pulses, pure data,
-  direct recording, generalized data, pauses, loops, jumps)
+  direct recording, CSW recordings (RLE and Z-RLE), generalized data,
+  pauses, loops, jumps)
 - **Fast loading**: standard blocks load at once through the ROM's loader;
   turbo and custom loaders play in real time, started when a loader reads
   the tape (and loaders built on the ROM's edge loop run about twice as fast)
 - `SAVE` writes into an inserted `.TAP`; a new empty tape is one tap away
-- Protected tapes load: Speedlock 2 and 4, Hewson's loaders and others
+- Protected tapes load: Speedlock 2, 3, 4 and 7, BleepLoad, Hewson's
+  loaders and others (fast loading keeps the pause a protected loader
+  needs to get ready)
 
 **Disks**
 - **+3**: its own uPD765 with `.DSK` images (standard and extended,
@@ -273,7 +276,7 @@ traps, debugging options and the lessons learned along the way.
   Changes to the screen within a line show from the next line.
 - The floppy controllers have no rotation timing (the WD1793's index pulse
   aside): disk protections that measure it fail. `.SCL` is read-only.
-- No `.STX`/`.CSW` tapes; TZX CSW blocks are skipped.
+- No `.STX`/`.CSW` tape files (CSW recordings inside a TZX play).
 
 ## Roadmap
 

@@ -130,7 +130,16 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   sample, DC filter.
 - `tape.c`: TAP/TZX index, player as segments (each pulse flips the level
   at its start; pauses: an edge, 1 ms, then low; a stop or the end adds
-  the closing edge), traps, loader detection, edge-loop acceleration.
+  the closing edge), traps, loader detection, edge-loop acceleration (the
+  ROM's LD-SAMPLE loop, 59 T-states a pass, or BleepLoad's with a NOP,
+  58). CSW recordings ($18, since 2026-12-02): RLE or Z-RLE (zlib, a bare
+  deflate stream too), each run a pulse, its T-states from the running
+  total of samples x 3500000 / rate (TZX's unit, as every block); Z-RLE
+  inflated as it plays through a window (the chip ROM's `tinfl`, 32 KB
+  and its ~11 KB state in PSRAM while such a block plays; zlib on the
+  host); it ends at the stored pulse count or where the data does. A
+  standard block the trap loaded, followed by a pulse block: its pause
+  plays in real time first (the lessons).
 - `beta.c`: WD1793 (types I-IV, no rotation timing except the index pulse:
   4 ms every 200 ms from the T-state clock, and a sector's pass, 12.5 ms:
   a READ/WRITE SECTOR byte not taken by then is lost data, the chip goes
@@ -214,6 +223,24 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   holds one copy, and the loader hung on identical reads. esp32emu's
   uPD765 now gives that half fresh bytes on each read when track 0 says
   "SPEEDLOCK +3 DISC PROTECTION" (2026-12-02).
+- **A trapped block's pause belongs to the loader after it**: Speedlock's
+  BASIC block (Gutz: 9266 ms) leaves the loader seconds to decrypt
+  itself before the first turbo pilot (about 1 s). The trap went on to
+  that pilot at once, the loader missed it, and the tape played on to a
+  black screen: about 50 of 166 TOSEC tapes (Speedlock 1-7, some
+  BleepLoad, others) hung with fast loading, the default, and loaded
+  without it. Now the loaded block's pause plays before a pulse block
+  (not before a stop: Force Fighter LOADs during it and the tape then
+  stopped). Found by loading Speedlock tapes as CSW, which plays every
+  block in real time (2026-12-02).
+- **Acceleration's loop match took a NOP for RET cc**: the table's 0 at
+  that place matched BleepLoad's `RRA; NOP` loop, counted at the ROM's 59
+  T-states a pass instead of 58: pulses 1.7% short, and Hybrid's load
+  failed in some phases (the pause above made them most). Counting each
+  pass's port contention as well made it fail more often, not less: the
+  passes skipped would have fallen elsewhere in the frame than the CPU
+  is, so acceleration stays a flat count (Hybrid 6 of 7 start frames, 7
+  of 7 without acceleration).
 - **Some TR-DOS releases need a General Sound card** (port $BB, the
   Russian sound card, not emulated): ZX-Masters' Chase H.Q. ("This game
   only for 466K G.S.!!!!", both menu choices) and Zynaps (polls $BB at
@@ -231,7 +258,9 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
 - **Host build**: `make -C components/zx/host`, then
   `build/zx_host <128|plus2|plus3> [frames] [out.ppm]` (704x600). Options in
   `host_main.c`: `ZX_ROMS`, `ZX_DISKA/B`, `ZX_NEWDISK` (.dsk: +3, else TRD),
-  `ZX_TAPE`, `ZX_NEWTAPE`, `ZX_SLOW` (real-time tape), `ZX_SNAP` (at frame
+  `ZX_TAPE`, `ZX_NEWTAPE`, `ZX_TAPERENDER=<file>` (the tape's whole
+  signal as the player makes it, a line a segment, and stop: no ROMs, no
+  machine), `ZX_SLOW` (real-time tape), `ZX_SNAP` (at frame
   100), `ZX_JOY`, `ZX_SCRIPT` (lines `<frame> type <text> | key <n> 0|1 |
   joy <bits> | shot <ppm> | insert <d> <path> | eject <d> | tape
   <path>|play|stop|rewind | snap <path> | peek <hex> | dump <file> |
@@ -241,6 +270,35 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   order: keep them sorted by frame (a line before a later one waits for
   it: screenshots listed after the keys all came out at the last key's
   frame).
+- **TZX CSW blocks**: `make -C components/zx/host tapetest`
+  (`tools/tzxcheck.py test`; `make <dir>` writes the fixtures): the same
+  pulse train as $13 blocks, CSW RLE, Z-RLE and bare deflate (the four
+  signals the same, through `ZX_TAPERENDER`); 44.1 kHz with 32-bit runs
+  (no drift) and the block's pause; 87.5 kHz (the rate's third byte);
+  blocks that break off (a count past the data, an escape cut, a Z-RLE
+  stream cut or corrupt, a count below the data, compression type 3, a
+  header cut): each plays what it has and the tape goes on; a long Z-RLE
+  (120000 runs, many windows); with ROMs a BASIC program saved as CSW
+  Z-RLE, loaded by the Tape Loader in real time (a poke and the border).
+  Each of seven faults planted in turn fails its cases (drift, the
+  escape, one window only, the count, a zlib header assumed, the rate's
+  third byte, the block's pause). The TOSEC set has no CSW tape (one
+  bad dump's garbage): `tzxcheck.py csw <tape> <out.tzx> <zx_host>`
+  makes one from any tape through the player's own signal, stops kept.
+  Tank (Speedlock 4) and Gutz (Speedlock 7) as 44.1 kHz Z-RLE load to
+  the originals' pictures, pixel for pixel (host). On the Tab5
+  (2026-12-02, through the ROM's `tinfl`): the BASIC fixture loads and
+  runs (its red border); Gutz as CSW (841k runs) and the original with
+  fast loading reach the host's pictures at frames 4000-16000, pixel for
+  pixel (the original's countdown 2 pixels apart at 4000).
+- **Tape survey** (`tools/tapesurvey.py`, 2026-12-02): 166 TOSEC tapes
+  (every one tagged Speedlock 1-4, 7 or BleepLoad, 40 others), two host
+  builds, the pictures they end on. Rerun after a change to the player
+  or the timing, and look at the pairs that differ. Still failing with
+  fast loading and without it: Enduro Racer (Speedlock 7), Tubaruba
+  (BleepLoad), Ninja Warriors (Speedlock 4), Back to the Future III
+  (128K: "wrong block"); Hybrid (BleepLoad) at 1 of 7 start frames with
+  acceleration.
 - **Disk games** (TOSEC images, the user's Drive; host, 2026-12-02).
   Each reaches its checkpoint the same way every run. Host key numbers
   are half-row x 8 + bit: ENTER 48, SPACE 56, '0' 32, '1' 24, '2' 25.

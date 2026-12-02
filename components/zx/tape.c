@@ -14,15 +14,21 @@
  * .TAP file.
  *
  * TZX blocks: $10 standard, $11 turbo, $12 pure tone, $13 pulses, $14 pure
- * data, $15 direct recording, $19 generalized data (up to 2 symbol pulses
- * and RLE pilots), $20 pause / stop, $21 $22 groups, $23 jump, $24 $25
- * loops, $2A stop in 48K mode (ignored), $2B signal level, and the
- * information blocks, skipped.
+ * data, $15 direct recording, $18 CSW recording (RLE or Z-RLE), $19
+ * generalized data (up to 2 symbol pulses and RLE pilots), $20 pause /
+ * stop, $21 $22 groups, $23 jump, $24 $25 loops, $2A stop in 48K mode
+ * (ignored), $2B signal level, and the information blocks, skipped.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "zx_internal.h"
+
+#ifdef ESP_PLATFORM
+#include "miniz.h"                      /* the chip ROM's inflater */
+#else
+#include <zlib.h>
+#endif
 
 #define MAX_TAPE        (4 * 1024 * 1024)
 #define MAX_BLOCKS      4096
@@ -77,7 +83,176 @@ static struct {
 } t;
 
 enum { PH_START, PH_PILOT, PH_SYNC1, PH_SYNC2, PH_DATA, PH_PAUSE, PH_TONE, PH_PULSES,
-       PH_DIRECT, PH_GEN_PILOT, PH_GEN_DATA, PH_PAUSE_LOW, PH_END };
+       PH_DIRECT, PH_GEN_PILOT, PH_GEN_DATA, PH_CSW, PH_PAUSE_LOW, PH_END };
+
+/* CSW recordings ($18): each pulse a run of samples (CSW v2's RLE: a byte,
+ * or 0 and a 32-bit count), stored as they are or deflated (Z-RLE: zlib's
+ * format, a bare deflate stream taken too). Deflated runs inflate as they
+ * play, a window at a time: a recording can be megabytes of runs. Ends at
+ * the stored pulse count (0: not given) or the data's end, whichever comes
+ * first; a stream that breaks off plays what it held.
+ */
+#define CSW_HEADER      10              /* after the ID and length: pause, rate, type, pulses */
+#define TZX_HZ          3500000         /* TZX's T-states, played as the machine's */
+#ifdef ESP_PLATFORM
+#define CSW_WINDOW      TINFL_LZ_DICT_SIZE
+#else
+#define CSW_WINDOW      4096
+#endif
+
+static struct {
+    const uint8_t *in;
+    uint32_t in_len, in_pos;
+    bool deflated, zlib_header;
+    bool inflate_end;                   /* no more output: the stream's end or an error */
+    const uint8_t *out;                 /* inflated, not taken yet */
+    uint32_t out_len, out_pos;
+#ifdef ESP_PLATFORM
+    tinfl_decompressor *d;
+    uint8_t *window;                    /* the output wraps round it */
+    uint32_t window_pos;
+#else
+    z_stream z;
+    bool z_open;
+    uint8_t *window;
+#endif
+    uint32_t rate, pulses, played;
+    uint64_t samples, t_done;           /* the runs so far, as samples and as T-states */
+} s_csw;
+
+static void csw_close(void)
+{
+#ifdef ESP_PLATFORM
+    free(s_csw.d);
+#else
+    if (s_csw.z_open) {
+        inflateEnd(&s_csw.z);
+    }
+#endif
+    free(s_csw.window);
+    memset(&s_csw, 0, sizeof(s_csw));
+}
+
+/* Set up block p ($18); false if there is nothing to play */
+static bool csw_open(const uint8_t *p, uint32_t block_len)
+{
+    csw_close();
+    if (block_len <= 5 + CSW_HEADER) {
+        return false;                   /* too short for its header, or no runs */
+    }
+    uint8_t type = p[10];
+    s_csw.rate = p[7] | (p[8] << 8) | ((uint32_t)p[9] << 16);
+    s_csw.pulses = p[11] | (p[12] << 8) | ((uint32_t)p[13] << 16) | ((uint32_t)p[14] << 24);
+    s_csw.in = p + 5 + CSW_HEADER;
+    s_csw.in_len = block_len - 5 - CSW_HEADER;
+    if (s_csw.rate == 0 || (type != 1 && type != 2)) {
+        return false;
+    }
+    if (type == 1) {
+        return true;
+    }
+    s_csw.deflated = true;
+    /* zlib's header: method 8 and a check that makes it a multiple of 31 */
+    s_csw.zlib_header = s_csw.in_len >= 2 && (s_csw.in[0] & 0x0F) == 8 &&
+                        ((s_csw.in[0] << 8) | s_csw.in[1]) % 31 == 0;
+    s_csw.window = zx_malloc(CSW_WINDOW);
+#ifdef ESP_PLATFORM
+    s_csw.d = zx_malloc(sizeof(tinfl_decompressor));
+    if (s_csw.d == NULL || s_csw.window == NULL) {
+        ZX_LOG("tape: no memory to inflate a CSW block");
+        csw_close();
+        return false;
+    }
+    tinfl_init(s_csw.d);
+#else
+    if (s_csw.window == NULL || inflateInit2(&s_csw.z, s_csw.zlib_header ? 15 : -15) != Z_OK) {
+        csw_close();
+        return false;
+    }
+    s_csw.z_open = true;
+#endif
+    return true;
+}
+
+/* The next window of inflated runs; false when there is no more */
+static bool csw_inflate(void)
+{
+    if (s_csw.inflate_end) {
+        return false;
+    }
+    uint32_t avail = s_csw.in_len - s_csw.in_pos;
+#ifdef ESP_PLATFORM
+    size_t in_bytes = avail, out_bytes = CSW_WINDOW - s_csw.window_pos;
+    tinfl_status st = tinfl_decompress(s_csw.d, s_csw.in + s_csw.in_pos, &in_bytes, s_csw.window,
+                                       s_csw.window + s_csw.window_pos, &out_bytes,
+                                       s_csw.zlib_header ? TINFL_FLAG_PARSE_ZLIB_HEADER : 0);
+    s_csw.in_pos += in_bytes;
+    s_csw.out = s_csw.window + s_csw.window_pos;
+    s_csw.window_pos = (s_csw.window_pos + out_bytes) & (CSW_WINDOW - 1);
+    bool more = st == TINFL_STATUS_HAS_MORE_OUTPUT;
+#else
+    s_csw.z.next_in = (Bytef *)(s_csw.in + s_csw.in_pos);
+    s_csw.z.avail_in = avail;
+    s_csw.z.next_out = s_csw.window;
+    s_csw.z.avail_out = CSW_WINDOW;
+    int r = inflate(&s_csw.z, Z_NO_FLUSH);
+    s_csw.in_pos += avail - s_csw.z.avail_in;
+    s_csw.out = s_csw.window;
+    size_t out_bytes = CSW_WINDOW - s_csw.z.avail_out;
+    bool more = r == Z_OK;
+#endif
+    s_csw.out_len = out_bytes;
+    s_csw.out_pos = 0;
+    if (!more || out_bytes == 0) {
+        s_csw.inflate_end = true;
+    }
+    return out_bytes > 0;
+}
+
+static bool csw_byte(uint8_t *b)
+{
+    if (!s_csw.deflated) {
+        if (s_csw.in_pos >= s_csw.in_len) {
+            return false;
+        }
+        *b = s_csw.in[s_csw.in_pos++];
+        return true;
+    }
+    if (s_csw.out_pos >= s_csw.out_len && !csw_inflate()) {
+        return false;
+    }
+    *b = s_csw.out[s_csw.out_pos++];
+    return true;
+}
+
+/* The next pulse in T-states; false at the end (or where the data breaks off) */
+static bool csw_pulse(uint32_t *len)
+{
+    if (s_csw.rate == 0 || (s_csw.pulses && s_csw.played >= s_csw.pulses)) {
+        return false;
+    }
+    uint8_t b;
+    if (!csw_byte(&b)) {
+        return false;
+    }
+    uint32_t n = b;
+    if (n == 0) {
+        for (int i = 0; i < 4; i++) {
+            if (!csw_byte(&b)) {
+                return false;
+            }
+            n |= (uint32_t)b << (8 * i);
+        }
+    }
+    s_csw.played++;
+    /* from the total so far: no drift over a long recording */
+    s_csw.samples += n;
+    uint64_t t_end = s_csw.samples * TZX_HZ / s_csw.rate;
+    uint64_t d = t_end - s_csw.t_done;
+    s_csw.t_done = t_end;
+    *len = d > UINT32_MAX ? UINT32_MAX : (uint32_t)d;
+    return true;
+}
 
 static inline uint16_t le16(const uint8_t *p)
 {
@@ -167,6 +342,7 @@ static bool index_blocks(tape_file_t *f)
 
 static void free_tape(void)
 {
+    csw_close();
     free(s_tape.data);
     free(s_tape.block);
     memset(&s_tape, 0, sizeof(s_tape));
@@ -190,6 +366,7 @@ static bool has_ext(const char *name, const char *ext)
 
 static void rewind_state(void)
 {
+    csw_close();
     t.blk = 0;
     t.started = false;
     t.phase = PH_START;
@@ -287,6 +464,7 @@ void zx_tape_status(zx_tape_status_t *s)
 
 static void next_block(void)
 {
+    csw_close();
     t.blk++;
     t.started = false;
     t.phase = PH_START;
@@ -373,6 +551,17 @@ static bool start_block(void)
             t.bit = 7;
             t.phase = t.len ? PH_DIRECT : PH_PAUSE;
             return true;
+        case 0x18: {
+            uint32_t n = tzx_block_len(p, s_tape.size - s_tape.block[t.blk]);
+            t.pause_ms = n >= 7 ? le16(p + 5) : 0;
+            if (csw_open(p, n)) {
+                t.phase = PH_CSW;
+            } else {
+                csw_close();
+                t.phase = PH_PAUSE;
+            }
+            return true;
+        }
         case 0x19: {
             const uint8_t *q = p + 5;
             t.pause_ms = le16(q);
@@ -566,6 +755,13 @@ static bool next_segment(uint32_t *len, int *kind)
             t.sym_pulse = 0;
             continue;
         }
+        case PH_CSW:
+            if (csw_pulse(len)) {
+                return true;
+            }
+            csw_close();
+            t.phase = PH_PAUSE;
+            continue;
         case PH_PAUSE:
             /* as libspectrum plays it: an edge that ends the last pulse,
              * 1 ms at that level, then low for the rest
@@ -626,14 +822,58 @@ static void advance(uint64_t now)
     }
 }
 
+#ifndef ESP_PLATFORM
+/* The host's tests: the whole tape as the player makes it, from the start */
+bool zx_tape_render(void (*out)(uint32_t len, int level, void *ctx), void *ctx)
+{
+    if (s_tape.data == NULL) {
+        return false;
+    }
+    rewind_state();
+    t.playing = true;
+    uint64_t total = 0;
+    while (total < 3600ull * ZX_CLOCK_HZ) {     /* an hour: a tape that loops for ever */
+        uint32_t len;
+        int kind;
+        if (!next_segment(&len, &kind)) {
+            if (t.phase == PH_END) {
+                break;
+            }
+            t.level = !t.level;         /* a stop: its closing edge, as advance() plays it */
+            t.playing = true;
+            out(0, -1, ctx);
+            continue;
+        }
+        switch (kind) {
+        case SEG_TOGGLE: t.level = !t.level; break;
+        case SEG_LOW: t.level = false; break;
+        case SEG_HIGH: t.level = true; break;
+        default: break;
+        }
+        out(len ? len : 1, t.level, ctx);
+        total += len ? len : 1;
+    }
+    rewind_state();
+    t.playing = false;
+    return true;
+}
+#endif
+
 /* Loaders built on the ROM's edge loop, LD-SAMPLE:
  *
  *   INC B; RET Z; LD A,n; IN A,($FE); RRA; RET NC (or another RET cc);
  *   XOR C; AND $20; JR Z,LD-SAMPLE          (59 T-states a pass)
  *
+ * or with a NOP for the RET (BleepLoad's: 58 T-states; counted as 59, its
+ * pulses came out 1.7% short and Hybrid's load failed in some phases)
+ *
  * With fast loading, an IN in such a loop brings the tape's next edge to
  * now, and B counts the passes that would have gone by: the loader sees
- * the same pulse lengths, in a fraction of the time.
+ * the same pulse lengths, in a fraction of the time. Not exactly: on the
+ * 128 an IN in the paper lines waits for the port ($7FFE's high byte is in
+ * the contended bank), and the passes skipped would have fallen elsewhere
+ * in the frame than the CPU now is; adding each pass's wait (2026-12-02)
+ * made BleepLoad's Hybrid fail more often, not less.
  */
 #define SAMPLE_PASS_T   59
 
@@ -653,10 +893,22 @@ static void accelerate(void)
         return;
     }
     static const uint8_t loop[13] = { 0x04, 0xC8, 0x3E, 0, 0xDB, 0xFE, 0x1F, 0, 0xA9, 0xE6, 0x20, 0x28, 0xF3 };
+    uint32_t pass = SAMPLE_PASS_T;
     for (int i = 0; i < 13; i++) {
         uint8_t b = z80_peek(s + i);
-        if (i == 3 || (i == 7 && (b & 0xC7) == 0xC0)) {
-            continue;                   /* any constant, any RET cc */
+        if (i == 3) {
+            continue;                   /* any constant */
+        }
+        if (i == 7) {
+            /* any RET cc (not taken: 5 T-states), or a NOP (4: BleepLoad) */
+            if ((b & 0xC7) == 0xC0) {
+                continue;
+            }
+            if (b == 0x00) {
+                pass = SAMPLE_PASS_T - 1;
+                continue;
+            }
+            return;
         }
         if (b != loop[i]) {
             return;
@@ -670,7 +922,7 @@ static void accelerate(void)
     if (t.next_t <= now) {
         return;
     }
-    uint64_t n = (t.next_t - now) / SAMPLE_PASS_T;
+    uint64_t n = (t.next_t - now) / pass;
     uint32_t room = 0xFF - z80.bc.b.h;  /* B reaching 0 is the loader's timeout */
     if (n > room) {
         n = room;
@@ -680,7 +932,7 @@ static void accelerate(void)
     }
     z80.bc.b.h += n;
     z80.r = (z80.r & 0x80) | ((z80.r + n * 9) & 0x7F);
-    t.next_t -= n * SAMPLE_PASS_T;
+    t.next_t -= n * pass;
 }
 
 bool tape_inserted(void)
@@ -859,6 +1111,9 @@ bool tape_trap_load(void)
         z80.ix.w = ix + i;
         z80.de.w = want - i;
     }
+    int loaded_blk = t.blk;
+    const uint8_t *lp = s_tape.data + s_tape.block[t.blk];
+    uint32_t pause_ms = s_tape.tzx ? le16(lp + 1) : 1000;
     next_block();
     t.loaded++;
     /* LD-BYTES returns to what it pushed, SA/LD-RET ($053F): do its work.
@@ -873,11 +1128,25 @@ bool tape_trap_load(void)
         z80.af.b.l = ok ? (z80.af.b.l | 0x01) : (z80.af.b.l & ~0x01);
         z80.pc.w = ret;
     }
-    /* A turbo block next: play it */
+    /* A turbo block next: play it. If it's pulses for a loader, the loaded
+     * block's pause first, in real time as the tape gives it: the loader
+     * may need that time to get ready (Speedlock's decrypt themselves in
+     * the 9 s Gutz's BASIC block leaves them, and missed the next block's
+     * 1 s pilot without them: 35 of a sample of 166 TOSEC tapes hung).
+     * Not before a stop block: a LOAD meanwhile met a tape that then
+     * stopped (Force Fighter)
+     */
     skip_silent();
     const uint8_t *nb;
     uint32_t nn;
     if (t.blk < s_tape.blocks && !standard_block(&nb, &nn)) {
+        uint8_t id = s_tape.tzx ? s_tape.data[s_tape.block[t.blk]] : 0;
+        if ((id >= 0x11 && id <= 0x15) || id == 0x18 || id == 0x19) {
+            t.blk = loaded_blk;
+            t.started = true;
+            t.pause_ms = pause_ms;
+            t.phase = PH_PAUSE;
+        }
         zx_tape_play(true);
     } else {
         t.playing = false;

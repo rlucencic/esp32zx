@@ -168,6 +168,15 @@ typedef struct {
 
 void zx_tape_status(zx_tape_status_t *status);
 
+#ifndef ESP_PLATFORM
+/* The host build's tests: the inserted tape's whole signal from its start,
+ * as the player makes it, without the machine: each segment's length in
+ * T-states and the level it holds (level -1, length 0: the tape stops
+ * there). Rewinds the tape; false if none is in.
+ */
+bool zx_tape_render(void (*out)(uint32_t len, int level, void *ctx), void *ctx);
+#endif
+
 /* ---- Snapshots: .SNA (48K and 128K) and .Z80 (v1-v3) ----
  *
  * Loads into the running machine (a 48K snapshot runs in 48K mode, paging

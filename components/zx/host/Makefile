@@ -1,5 +1,6 @@
 # Host build of the Spectrum core: make -C components/zx/host
 #   make -C components/zx/host snaptest: the snapshot fixtures (tools/snapcheck.py)
+#   make -C components/zx/host tapetest: TZX CSW blocks (tools/tzxcheck.py)
 #   build/zx_host <128|plus2|plus3> [frames] [out.ppm]   (see host_main.c)
 # The Z80 core, the uPD765 and diskspace's CP/M and TR-DOS counters are esp32emu's
 ZX        := ..
@@ -17,7 +18,7 @@ ZX_OBJS   := $(patsubst $(ZX)/%.c,$(BUILD)/zx/%.o,$(ZX_SRCS)) $(BUILD)/z80.o $(B
 all: $(BUILD)/zx_host
 
 $(BUILD)/zx_host: host_main.c $(ZX_OBJS)
-	$(CC) $(CFLAGS) $^ -lm -lpthread -o $@
+	$(CC) $(CFLAGS) $^ -lm -lpthread -lz -o $@
 
 $(BUILD)/zx/%.o: $(ZX)/%.c $(wildcard $(ZX)/*.h $(ZX)/include/*.h) $(Z80)/include/z80.h
 	@mkdir -p $(dir $@)
@@ -44,7 +45,12 @@ $(BUILD)/%.o: $(SPACE)/%.c $(SPACE)/include/diskspace.h
 snaptest: $(BUILD)/zx_host
 	python3 ../../../tools/snapcheck.py test $(BUILD)/zx_host $(abspath ../../../roms)
 
+# TZX CSW blocks (tools/tzxcheck.py): the same pulses stored four ways, the
+# timing conversion, blocks that break off, and a program loaded from one
+tapetest: $(BUILD)/zx_host
+	python3 ../../../tools/tzxcheck.py test $(BUILD)/zx_host $(abspath ../../../roms)
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean snaptest
+.PHONY: all clean snaptest tapetest

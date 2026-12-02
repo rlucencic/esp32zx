@@ -10,6 +10,9 @@
  *   ZX_DISKA, ZX_DISKB      disk images in A: and B: (.dsk, .trd, .scl)
  *   ZX_NEWDISK=<path>       make a blank disk first (.dsk: +3, else TR-DOS)
  *   ZX_TAPE=<file>          tape (.tap, .tzx); ZX_NEWTAPE=<path> makes an empty .tap
+ *   ZX_TAPERENDER=<file>    write ZX_TAPE's whole signal there and stop (no
+ *                           ROMs needed): a line a segment, "<T-states> <level>",
+ *                           and "stop" where the tape stops
  *   ZX_SLOW                 no fast tape loading
  *   ZX_SNAP=<file>          snapshot (.sna, .z80), loaded after 100 frames
  *   ZX_JOY=<0|1|2>          joystick: Kempston, Sinclair, cursor
@@ -246,6 +249,27 @@ static void run_script(uint32_t frame)
     }
 }
 
+static void render_segment(uint32_t len, int level, void *ctx)
+{
+    if (level < 0) {
+        fputs("stop\n", ctx);
+    } else {
+        fprintf(ctx, "%u %d\n", len, level);
+    }
+}
+
+/* ZX_TAPERENDER: the tape's signal to a file, no machine */
+static int render_tape(const char *tape, const char *path)
+{
+    FILE *f = tape ? fopen(path, "w") : NULL;
+    if (f == NULL || !zx_tape_insert(tape)) {
+        fprintf(stderr, "can't render %s to %s\n", tape ? tape : "(no ZX_TAPE)", path);
+        return 1;
+    }
+    zx_tape_render(render_segment, f);
+    return fclose(f) == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -266,6 +290,9 @@ int main(int argc, char **argv)
     }
     int frames = argc > 2 ? atoi(argv[2]) : 250;
     const char *out = argc > 3 ? argv[3] : NULL;
+    if (getenv("ZX_TAPERENDER")) {
+        return render_tape(getenv("ZX_TAPE"), getenv("ZX_TAPERENDER"));
+    }
     const char *dir = getenv("ZX_ROMS") ? getenv("ZX_ROMS") : "../../../roms";
 
     uint32_t rom_size = 0;
