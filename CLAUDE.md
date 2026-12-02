@@ -294,11 +294,29 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
 - **Tape survey** (`tools/tapesurvey.py`, 2026-12-02): 166 TOSEC tapes
   (every one tagged Speedlock 1-4, 7 or BleepLoad, 40 others), two host
   builds, the pictures they end on. Rerun after a change to the player
-  or the timing, and look at the pairs that differ. Still failing with
-  fast loading and without it: Enduro Racer (Speedlock 7), Tubaruba
-  (BleepLoad), Ninja Warriors (Speedlock 4), Back to the Future III
-  (128K: "wrong block"); Hybrid (BleepLoad) at 1 of 7 start frames with
-  acceleration.
+  or the timing, and look at the pairs that differ. The script presses
+  the 128's Tape Loader. What failed there, and why (2026-12-02):
+  - 48K loaders: the Speedlock 1 tapes (Hyper Sports, Match Day,
+    Roland's Rat Race, Riddler's Den, Monopoly) end back at a menu,
+    Tubaruba (BleepLoad) in its loader. They load from 48 BASIC
+    (`LOAD ""`), as the 128's manual has it for some 48K software.
+  - Back to the Future III ([128K][SpeedLock 7]): loads, plays, then
+    asks for side B, which that dump doesn't have ("wrong block" as the
+    tape plays on). Image Works' other dump loads to its menu.
+  - Enduro Racer [a2]: a broken file (block 24's ID $2F); [a] and the
+    plain dump are in play. Its [SpeedLock 7] dump fails with and
+    without fast loading, and from 48 BASIC.
+  - Ninja Warriors [SpeedLock 4]: loads from 48 BASIC; in 128 mode its
+    Speedlock loader reads every block and accepts none (the untagged
+    dump, an unprotected re-save, loads on the 128).
+  - Hybrid (BleepLoad): fails at 1 of 7 start frames with acceleration,
+    none without; the other 15 BleepLoad tapes end alike at 4 start
+    frames. The tape played 1.34% slower (TZX's 3.5 MHz T-states as the
+    128's 3.5469 MHz, which the player doesn't scale) helped none of
+    these and Hybrid less.
+  - The host commands: `tools/tapesurvey.py`; for 48 BASIC from the
+    menu, three CAPS SHIFT+6 and ENTER (keys 0 and 36, then 48), then
+    `type j""\n`.
 - **Disk games** (TOSEC images, the user's Drive; host, 2026-12-02).
   Each reaches its checkpoint the same way every run. Host key numbers
   are half-row x 8 + bit: ENTER 48, SPACE 56, '0' 32, '1' 24, '2' 25.

@@ -176,6 +176,7 @@ folder: esp32emu's `tools/sd_folders.ps1` moves them.
 | Get back to the setup screen | Hold the top-right corner of the screen for 2 s |
 | Change the model or the tape speed | On the setup screen; **Restart** applies it |
 | Load a tape | Insert it into **Tape**, then **Tape Loader** in the menu, or `LOAD ""` |
+| Load an early 48K tape that resets the 128 (1985's Speedlock, some BleepLoad) | **48 BASIC** in the menu, then `LOAD ""` (J, then SYMBOL SHIFT+P twice), as on a real 128 |
 | Save to tape | Insert a `.TAP` (**New** makes an empty one), then `SAVE "name"` |
 | Use a +3 disk | Insert the `.DSK` into **A:** on the +3: **Loader** in the menu boots it; `CAT`, `LOAD "name"` |
 | Use a TR-DOS disk | Insert the `.TRD`/`.SCL` into **A:** on the 128K or +2 and reset: TR-DOS starts (`RUN` runs its boot file, `LIST` shows the catalogue); from BASIC, `RANDOMIZE USR 15616` |

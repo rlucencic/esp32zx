@@ -2,18 +2,15 @@
 
 Proposed work in priority order. See [Development](README.md#development) for the current project.
 
-1. **Find why the tape survey's remaining failures fail.** `tools/tapesurvey.py`
-   (166 TOSEC tapes) leaves some that don't load with fast loading or
-   without it:
-   - Enduro Racer (Speedlock 7), Tubaruba (BleepLoad), Ninja Warriors
-     (Speedlock 4), Back to the Future III 128K ("wrong block").
-   - The Speedlock 1 tapes from 1985 (Hyper Sports, Roland's Rat Race,
-     Match Day, Riddler's Den, Monopoly) end back at a menu or the 48K
-     copyright screen after the 128's Tape Loader.
-   - Hybrid (BleepLoad) fails from 1 of 7 start frames with fast loading's
-     acceleration, and from none without it.
+1. **Two tape dumps that fail while other dumps of the same games load.**
+   `tools/tapesurvey.py`'s failures are explained in CLAUDE.md (Testing,
+   "Tape survey"). Two are left:
+   - Enduro Racer [SpeedLock 7] fails from the 128's Tape Loader and from
+     48 BASIC.
+   - Ninja Warriors [SpeedLock 4] fails in 128 mode only: its Speedlock
+     loader reads every block and accepts none.
 
-   Start with the Speedlock 1 tapes from 48 BASIC (a 48K-era loader may
-   reject the 128). Then try another dump of each title. After that, use
-   `ZX_TRACE` or the debugger to find where each loader gives up. Rerun the
-   survey after any change to the player.
+   For each one, trace where the loader decides (`ZX_TRACE`, or the
+   debugger at the block's end) and find whether the data or our timing is
+   to blame. Hybrid's occasional failure with acceleration (1 start frame in
+   7) belongs here too. Low value: each game has a dump that loads.
