@@ -34,6 +34,8 @@
  *   ZX_RING=<n>             ... after the n instructions before it
  *   ZX_PCLOG=<pc>           a line each time PC reaches it: frame, T-state, registers
  *                           (what a loader's routine gets, run after run)
+ *   ZX_WATCH=<addr>         a line each time the byte there changes: old and new, frame,
+ *                           T-state, the PC of the instruction that wrote it
  *   ZX_WAV=<file>           record the sound (stereo WAV)
  *   ZX_QUIET                no summary
  *   ZX_DEBUG=<port>         serve the debugger (esp32emu's docs/debugger.md) on
@@ -118,6 +120,24 @@ static void print_state(const z80_t *c)
 
 void z80_host_hook(void)
 {
+    static int watch = -2;
+    static uint8_t watch_old;
+    static uint16_t watch_pc;           /* the instruction before this one */
+    if (watch == -2) {
+        watch = getenv("ZX_WATCH") ? (int)strtol(getenv("ZX_WATCH"), NULL, 16) : -1;
+        if (watch >= 0) {
+            watch_old = zx_peek(watch);
+        }
+    }
+    if (watch >= 0) {
+        uint8_t v = zx_peek(watch);
+        if (v != watch_old) {
+            printf("watch %04X: %02X -> %02X frame %u t=%d by PC %04X AF=%04X BC=%04X DE=%04X HL=%04X\n", watch,
+                   watch_old, v, s_frame_now, z80.t, watch_pc, z80.af.w, z80.bc.w, z80.de.w, z80.hl.w);
+            watch_old = v;
+        }
+        watch_pc = z80.pc.w;
+    }
     static int pclog = -2;
     if (pclog == -2) {
         pclog = getenv("ZX_PCLOG") ? (int)strtol(getenv("ZX_PCLOG"), NULL, 16) : -1;

@@ -277,12 +277,26 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   host's `+3` loads it to the menu.
 - **Acceleration's loop match took a NOP for RET cc**: the table's 0 at
   that place matched BleepLoad's `RRA; NOP` loop, counted at the ROM's 59
-  T-states a pass instead of 58: pulses 1.7% short, and Hybrid's load
-  failed in some phases (the pause above made them most). Counting each
-  pass's port contention as well made it fail more often, not less: the
-  passes skipped would have fallen elsewhere in the frame than the CPU
-  is, so acceleration stays a flat count (Hybrid 6 of 7 start frames, 7
-  of 7 without acceleration).
+  T-states a pass instead of 58: pulses 1.7% short. (Hybrid's failures,
+  blamed on this at first, are the game's own: the next lesson. Its "7 of
+  7 start frames without acceleration" was one phase seven times, and
+  "counting each pass's port contention fails more often" phase noise.)
+- **Hybrid fails on a 128 in 128 mode, as a real one would**: BleepLoad
+  leaves a stub in the printer buffer ($5B7E-$5B97: it clears the screen
+  with an `LDIR` at $5B89), written as $65 at the end of Group 1 and
+  decoded ($65 to $ED) about 38 frames later. In 128 mode (the Tape Loader:
+  FLAGS bit 4 set) ROM 1's frame interrupt runs the 128's keypad scanner
+  ($3938) every second frame, and its workspace is $5B88-$5B8A. With
+  nothing in the keypad socket register 14's bit 5 reads 1 (as a real 128:
+  255 with nothing connected), so it gives up on a keypad for 3 s at a
+  time, counting $5B89 down. An interrupt between the stub's write and its
+  decode (the loader enables them once a block) takes $65 to $64, the
+  `LDIR` becomes `CALL PE,$3EB0`, and the machine resets. It depends only
+  on where the tape falls in the frames: 8 of 20 phases fail without
+  acceleration, 3 of 21 start frames with it; from 48 BASIC (the keypad
+  scan off) 40 of 40 load (2026-12-03). Not changed: making it load in
+  128 mode would take a keypad line a 128 doesn't have. Found with
+  `ZX_WATCH=5B89`.
 - **Some TR-DOS releases need a General Sound card** (port $BB, the
   Russian sound card, not emulated): ZX-Masters' Chase H.Q. ("This game
   only for 466K G.S.!!!!", both menu choices) and Zynaps (polls $BB at
@@ -309,7 +323,9 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   reset`), `ZX_STATUS=<n>`, `ZX_TRACE=<pc>[:<n>]` + `ZX_TRACE_FRAME` +
   `ZX_RING=<n>` (the n instructions before), `ZX_WAV`, `ZX_QUIET`,
   `ZX_BETALOG` (WD1793 commands), `ZX_NOACCEL`, `ZX_PCLOG=<pc>` (a line
-  of registers each time PC gets there: what a loader's routine gets). Script lines run in file
+  of registers each time PC gets there: what a loader's routine gets),
+  `ZX_WATCH=<addr>` (a line each time the byte changes: the values, the
+  frame, the PC that wrote it). Script lines run in file
   order: keep them sorted by frame (a line before a later one waits for
   it: screenshots listed after the keys all came out at the last key's
   frame).
@@ -369,11 +385,11 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   - The hold's survey (2026-12-03), against the build before any hold:
     161 of 166 the same, the other five the ones it fixes (Enduro Racer,
     Athena twice, Road Runner, Bride of Frankenstein).
-  - Hybrid (BleepLoad): fails at 1 of 7 start frames with acceleration,
-    none without; the other 15 BleepLoad tapes end alike at 4 start
-    frames. The tape played 1.34% slower (TZX's 3.5 MHz T-states as the
-    128's 3.5469 MHz, which the player doesn't scale) helped none of
-    these and Hybrid less.
+  - Hybrid (BleepLoad): fails in 128 mode at some phases of the tape
+    against the frames, with or without acceleration, as on a real 128
+    (its loader's stub against the 128's keypad scanner: the lessons);
+    from 48 BASIC it loads. The other 15 BleepLoad tapes end alike at 4
+    start frames.
   - The host commands: `tools/tapesurvey.py`; for 48 BASIC from the
     menu, three CAPS SHIFT+6 and ENTER (keys 0 and 36, then 48), then
     `type j""\n`.
