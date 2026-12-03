@@ -139,9 +139,11 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   and its ~11 KB state in PSRAM while such a block plays; zlib on the
   host); it ends at the stored pulse count or where the data does. A
   standard block the trap loaded, followed by a pulse block: its pause
-  plays in real time first, and before a data block's lead-in (a turbo
-  block, or a tone with sync and data after it) the tape then holds until
-  a loader polls (1000 EAR reads a frame), or 30 s (the lessons).
+  plays in real time first, then any tones, pulses and pauses, and at the
+  first data block's lead-in (a turbo block, or a tone with sync and data
+  after it) the tape holds until a loader polls (1000 EAR reads a frame,
+  or an edge loop acceleration knows), or 30 s; not once a loader has
+  shown since the trap (the lessons).
 - `beta.c`: WD1793 (types I-IV, no rotation timing except the index pulse:
   4 ms every 200 ms from the T-state clock, and a sector's pass, 12.5 ms:
   a READ/WRITE SECTOR byte not taken by then is lost data, the chip goes
@@ -242,11 +244,28 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   blocks played past (a black screen, whatever the speed or ROM). Other
   dumps of that loader have 25 s of tones in that place (Hyper Sports, Out
   Run: "Decryption"), and with 30 s of silence put in, the dump loaded.
-  So after a trapped block the tape holds before a data block's lead-in
-  until a loader polls (2026-12-03). Not before tones on their own: those
-  tapes' decryption counts the tones' edges, and held there (a first
-  version), Hyper Sports, Out Run, Phantom Club and Hybrid reset the
-  machine. A loader already polling (Power Drift, Gutz) never stops.
+  Athena (both dumps), Road Runner [SpeedLock 4] and Bride of
+  Frankenstein [a3] have that code and keep their tones, but end black
+  too: Athena's decryption takes 854 frames (17.1 s) on the 128, its
+  15.5 s of "decryption beeps" and 1.1 s pause about 815 before the first
+  turbo block is gone. That's fixed work (the beeps as silence: 854 again;
+  with 15% more silence it loads), and our timing isn't slow: every
+  instruction's T-states are the documented ones (all pages checked,
+  2026-12-03), 789 frames with no contention at all, and the internal
+  cycles we don't contend would make a real 128 slower still. So their
+  gaps are short too, or a real 128's contention is far below ours on
+  this code (the calculator stack in bank 5: 7.8%). So after a trapped
+  block the tape plays on through tones, pulses and pauses and holds at
+  the first data block's lead-in until a loader polls (2026-12-03). Not at
+  the tones themselves: Hyper Sports' and Out Run's decryption counts
+  their edges, and held there (a first version), they, Phantom Club and
+  Hybrid reset the machine. Not where a loader already polls: Power
+  Drift's and Gutz's, or BleepLoad's accelerated loop (a few dozen reads
+  a frame: the loop is what counts), and not once a loader has shown
+  since the trap (The Great Escape's leader: its loader reads a playing
+  tape below 1000 a frame, and stopped there, it hung). A tone block's
+  end goes straight on to the next block inside the player: the hold is
+  checked there (`next_segment()`), not between segments.
 - **A 1989 loader in bank 3 fails on the 128 and +2 only**: Ninja
   Warriors' [SpeedLock 4] pages bank 3 in (`OUT (C)` to $7FFD, $13) and
   runs its loader there. Banks 1, 3, 5, 7 are contended on the 128 and +2,
@@ -308,9 +327,11 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   escape, one window only, the count, a zlib header assumed, the rate's
   third byte, the block's pause). And the hold after a trapped block
   (`hold`): a program saved as standard blocks (5 ms of pause) waits 10 s,
-  then loads CODE saved as $11 blocks with the ROM's timings; and a
-  program that only waits, its tape held, then playing after 30 s (both
-  fail without the hold). The TOSEC set has no CSW tape (one
+  then loads CODE saved as $11 blocks with the ROM's timings; the same
+  with 3 s of tones and pulses before the CODE (they play, then the tape
+  holds); and a program that only waits, its tape held, then playing
+  after 30 s (all fail without the hold; the second with the first
+  version, which held only right after the trapped block). The TOSEC set has no CSW tape (one
   bad dump's garbage): `tzxcheck.py csw <tape> <out.tzx> <zx_host>`
   makes one from any tape through the player's own signal, stops kept.
   Tank (Speedlock 4) and Gutz (Speedlock 7) as 44.1 kHz Z-RLE load to
@@ -340,15 +361,14 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
     the 128 and +2: it loads on the +3 and from 48 BASIC (the lessons; the
     untagged dump, an unprotected re-save, loads on the 128).
   - Athena (both dumps), Road Runner [SpeedLock 4] and Bride of
-    Frankenstein [a3] end on a black screen in both builds (found
-    2026-12-03; the survey lists only pictures that differ): the same
-    kind of decrypting code, and its "decryption beeps" run out first
-    (Athena's last 15.5 s, our decryption takes 17.1 s): the loader starts
-    after the first turbo block (`TODO.md`).
-  - The hold's survey (2026-12-03): 163 of 166 the same; Enduro Racer in
-    play; Earthlight and Wonder Boy the same scenes, a few frames later
-    (their loaders sample slower in the pause, accelerated, and the tape
-    waits 2-3 frames for detection).
+    Frankenstein [a3] ended on a black screen (found 2026-12-03; the
+    survey lists only pictures that differ): the same decrypting code,
+    its "decryption beeps" over before it ends. Since the hold at the
+    first lead-in they load (2026-12-03, the lessons), from the Tape
+    Loader and 48 BASIC.
+  - The hold's survey (2026-12-03), against the build before any hold:
+    161 of 166 the same, the other five the ones it fixes (Enduro Racer,
+    Athena twice, Road Runner, Bride of Frankenstein).
   - Hybrid (BleepLoad): fails at 1 of 7 start frames with acceleration,
     none without; the other 15 BleepLoad tapes end alike at 4 start
     frames. The tape played 1.34% slower (TZX's 3.5 MHz T-states as the

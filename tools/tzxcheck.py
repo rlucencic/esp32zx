@@ -31,8 +31,10 @@ whole signal as the player makes it (each segment's T-states and level).
   blocks, 5 ms of pause after it) waits 10 s (PAUSE 500), then loads CODE
   saved as turbo ($11) blocks with the ROM's timings, 123 into 32768, and
   sets a red border: the tape waits at the CODE header, which played past
-  during the PAUSE before. And one whose program only waits (PAUSE 0):
-  the tape holds there, and plays after 30 s.
+  during the PAUSE before. The same with 3 s of tones and pulses between
+  the program and the CODE ("decryption beeps": they play, then the tape
+  waits). And one whose program only waits (PAUSE 0): the tape holds
+  there, and plays after 30 s.
 """
 import os
 import random
@@ -213,8 +215,9 @@ def tape_blocks(kind, name, data, p1, p2):
     return header, body + bytes([checksum(body)])
 
 
-def hold_tape(wait):
-    """A program trapped (5 ms of pause after it), then CODE as turbo blocks"""
+def hold_tape(wait, beeps=False):
+    """A program trapped (5 ms of pause after it), then CODE as turbo blocks
+    (beeps: 3 s of tones and pulses before them, no pilot the ROM takes)"""
     if wait:
         line = (bytes([0xF2]) + number(500) + b":" + bytes([0xEF]) + b'""' + bytes([0xAF]) + b":" +
                 bytes([0xE7]) + number(2) + b":" + bytes([0xF2]) + number(0) + b"\r")
@@ -227,7 +230,8 @@ def hold_tape(wait):
     # the tape still plays at the LOAD: one that ended (the ROM's loader races
     # through a pause with fast loading) starts again from the beginning,
     # where the LOAD finds the CODE anyway
-    return tzx(std10(ph, 5), std10(pd, 5), rom11(ch), rom11(cd), tone12(1000, 60000), tone12(1000, 60000))
+    between = tone12(1000, 10000) + pulses13([4550, 15925, 25900]) + tone12(950, 500) if beeps else b""
+    return tzx(std10(ph, 5), std10(pd, 5), between, rom11(ch), rom11(cd), tone12(1000, 60000), tone12(1000, 60000))
 
 
 # ---- The fixtures ----
@@ -264,6 +268,7 @@ def make(out):
     files = {name + ".tzx": tape for name, (tape, _, _) in fixtures().items()}
     files["load.tzx"] = basic_tape()
     files["hold.tzx"] = hold_tape(True)
+    files["hold-beeps.tzx"] = hold_tape(True, True)
     files["hold-wait.tzx"] = hold_tape(False)
     for name, data in files.items():
         with open(os.path.join(out, name), "wb") as f:
@@ -356,10 +361,10 @@ def check_load(host, roms, tmp):
 def check_hold(host, roms, tmp):
     """The program's CODE loaded after its PAUSE; the waiting one's tape held, then playing"""
     problems = []
-    for wait in (True, False):
-        tape = os.path.join(tmp, f"hold-{int(wait)}.tzx")
+    for wait, beeps in ((True, False), (True, True), (False, False)):
+        tape = os.path.join(tmp, f"hold-{int(wait)}{int(beeps)}.tzx")
         with open(tape, "wb") as f:
-            f.write(hold_tape(wait))
+            f.write(hold_tape(wait, beeps))
         script = os.path.join(tmp, "hold.txt")
         shot = os.path.join(tmp, "hold.ppm")
         with open(script, "w") as f:
@@ -372,7 +377,7 @@ def check_hold(host, roms, tmp):
         status = {int(l.split()[1].rstrip(":")): l for l in out.splitlines() if l.startswith("frame ")}
         if wait:
             if "$8000 = $7B" not in out:
-                problems.append("CODE not loaded after the PAUSE: " +
+                problems.append(f"CODE not loaded after the PAUSE{' and the beeps' if beeps else ''}: " +
                                 " / ".join(l for l in out.splitlines() if "8000" in l))
             with open(shot, "rb") as f:
                 data = f.read()
@@ -407,7 +412,7 @@ def test(host, roms):
             failures += bool(problems)
             problems = check_hold(host, roms, tmp)
             print(f"{'hold':12s} {'ok' if not problems else 'FAILED: ' + '; '.join(problems)}  "
-                  "(a trapped program's turbo CODE after a 10 s PAUSE; 30 s without a loader)")
+                  "(a trapped program's turbo CODE after a 10 s PAUSE, after beeps too; 30 s without a loader)")
             failures += bool(problems)
     return failures
 
