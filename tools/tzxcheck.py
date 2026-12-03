@@ -27,6 +27,12 @@ whole signal as the player makes it (each segment's T-states and level).
 - With ROMs: a BASIC program saved as CSW Z-RLE at 44100 Hz, loaded by the
   128's Tape Loader in real time; it pokes 123 into 32768 and sets a red
   border.
+- With ROMs, the hold after a trapped block: a BASIC program (standard
+  blocks, 5 ms of pause after it) waits 10 s (PAUSE 500), then loads CODE
+  saved as turbo ($11) blocks with the ROM's timings, 123 into 32768, and
+  sets a red border: the tape waits at the CODE header, which played past
+  during the PAUSE before. And one whose program only waits (PAUSE 0):
+  the tape holds there, and plays after 30 s.
 """
 import os
 import random
@@ -187,6 +193,43 @@ def basic_tape(rate=44100):
     return tzx(*blocks)
 
 
+def std10(block, pause):
+    """A $10 block"""
+    return b"\x10" + struct.pack("<HH", pause, len(block)) + block
+
+
+def rom11(block, pause=1000):
+    """A $11 block with the ROM's timings (the trap takes only $10 blocks)"""
+    pilot = 8063 if block[0] < 0x80 else 3223
+    return (b"\x11" + struct.pack("<HHHHHHBH", 2168, 667, 735, 855, 1710, pilot, 8, pause) +
+            struct.pack("<I", len(block))[:3] + block)
+
+
+def tape_blocks(kind, name, data, p1, p2):
+    """A header and its data block (kind 0 a program: p1 its line; 3 CODE: p1 its start)"""
+    header = bytes([0x00, kind]) + name.encode().ljust(10) + struct.pack("<HHH", len(data), p1, p2)
+    header += bytes([checksum(header)])
+    body = bytes([0xFF]) + data
+    return header, body + bytes([checksum(body)])
+
+
+def hold_tape(wait):
+    """A program trapped (5 ms of pause after it), then CODE as turbo blocks"""
+    if wait:
+        line = (bytes([0xF2]) + number(500) + b":" + bytes([0xEF]) + b'""' + bytes([0xAF]) + b":" +
+                bytes([0xE7]) + number(2) + b":" + bytes([0xF2]) + number(0) + b"\r")
+    else:
+        line = bytes([0xF2]) + number(0) + b"\r"
+    prog = struct.pack(">H", 10) + struct.pack("<H", len(line)) + line
+    ph, pd = tape_blocks(0, "hold", prog, 10, len(prog))
+    ch, cd = tape_blocks(3, "code", bytes([123]), 32768, 32768)
+    # a tone after it (1000 T-states, 34 s: no pilot the ROM takes), so that
+    # the tape still plays at the LOAD: one that ended (the ROM's loader races
+    # through a pause with fast loading) starts again from the beginning,
+    # where the LOAD finds the CODE anyway
+    return tzx(std10(ph, 5), std10(pd, 5), rom11(ch), rom11(cd), tone12(1000, 60000), tone12(1000, 60000))
+
+
 # ---- The fixtures ----
 
 def fixtures():
@@ -220,6 +263,8 @@ def make(out):
     os.makedirs(out, exist_ok=True)
     files = {name + ".tzx": tape for name, (tape, _, _) in fixtures().items()}
     files["load.tzx"] = basic_tape()
+    files["hold.tzx"] = hold_tape(True)
+    files["hold-wait.tzx"] = hold_tape(False)
     for name, data in files.items():
         with open(os.path.join(out, name), "wb") as f:
             f.write(data)
@@ -308,6 +353,40 @@ def check_load(host, roms, tmp):
     return problems, tapeline
 
 
+def check_hold(host, roms, tmp):
+    """The program's CODE loaded after its PAUSE; the waiting one's tape held, then playing"""
+    problems = []
+    for wait in (True, False):
+        tape = os.path.join(tmp, f"hold-{int(wait)}.tzx")
+        with open(tape, "wb") as f:
+            f.write(hold_tape(wait))
+        script = os.path.join(tmp, "hold.txt")
+        shot = os.path.join(tmp, "hold.ppm")
+        with open(script, "w") as f:
+            f.write("150 type \\n\n1400 peek 8000\n")
+        env = dict(os.environ, ZX_TAPE=tape, ZX_SCRIPT=script, ZX_STATUS="100")
+        if roms:
+            env["ZX_ROMS"] = roms
+        frames = "1500" if wait else "1900"
+        out = subprocess.run([host, "128", frames, shot], env=env, capture_output=True, text=True).stdout
+        status = {int(l.split()[1].rstrip(":")): l for l in out.splitlines() if l.startswith("frame ")}
+        if wait:
+            if "$8000 = $7B" not in out:
+                problems.append("CODE not loaded after the PAUSE: " +
+                                " / ".join(l for l in out.splitlines() if "8000" in l))
+            with open(shot, "rb") as f:
+                data = f.read()
+            parts = data.split(b"\n", 3)
+            border = tuple(parts[3][(8 * int(parts[1].split()[0]) + 8) * 3:][:3])
+            if not (border[0] > 100 and border[1] < 100 and border[2] < 100):
+                problems.append(f"border {border}, not red")
+        else:
+            # trapped at ~160: held at 1600 (the 30 s not up), playing by 1800
+            if "playing" in status.get(1600, "playing") or "playing" not in status.get(1800, ""):
+                problems.append("the waiting program's tape: " + status.get(1600, "?") + " / " + status.get(1800, "?"))
+    return problems
+
+
 def test(host, roms):
     host = os.path.abspath(host)
     failures = 0
@@ -325,6 +404,10 @@ def test(host, roms):
         if roms is not None:
             problems, tapeline = check_load(host, roms, tmp)
             print(f"{'load':12s} {'ok' if not problems else 'FAILED: ' + '; '.join(problems)}  ({tapeline})")
+            failures += bool(problems)
+            problems = check_hold(host, roms, tmp)
+            print(f"{'hold':12s} {'ok' if not problems else 'FAILED: ' + '; '.join(problems)}  "
+                  "(a trapped program's turbo CODE after a 10 s PAUSE; 30 s without a loader)")
             failures += bool(problems)
     return failures
 

@@ -2,15 +2,14 @@
 
 Proposed work in priority order. See [Development](README.md#development) for the current project.
 
-1. **Two tape dumps that fail while other dumps of the same games load.**
-   `tools/tapesurvey.py`'s failures are explained in CLAUDE.md (Testing,
-   "Tape survey"). Two are left:
-   - Enduro Racer [SpeedLock 7] fails from the 128's Tape Loader and from
-     48 BASIC.
-   - Ninja Warriors [SpeedLock 4] fails in 128 mode only: its Speedlock
-     loader reads every block and accepts none.
-
-   For each one, trace where the loader decides (`ZX_TRACE`, or the
-   debugger at the block's end) and find whether the data or our timing is
-   to blame. Hybrid's occasional failure with acceleration (1 start frame in
-   7) belongs here too. Low value: each game has a dump that loads.
+1. **Tapes whose decryption outlasts its beeps.** Athena (both TOSEC dumps),
+   Road Runner [SpeedLock 4] and Bride of Frankenstein [a3] end on a black
+   screen (CLAUDE.md, Testing, "Tape survey"). They decrypt their loader
+   with the code Enduro Racer and Hyper Sports have (bytecode through the
+   ROM calculator), while "decryption beeps" play: Athena's last 15.5 s and
+   our decryption 17.1 s (frame 159 to the loader's first polling frame,
+   1013), so its loader starts after the first turbo block. Find whether
+   our Z80 is slow there (the calculator's stack is in contended bank 5;
+   measure the decryption's T-states against a real 128's, e.g. from a
+   reference emulator's timing) or the dumps are short. Hybrid's occasional
+   failure with acceleration (1 start frame in 7) belongs here too.

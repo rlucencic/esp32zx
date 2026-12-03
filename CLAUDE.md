@@ -139,7 +139,9 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   and its ~11 KB state in PSRAM while such a block plays; zlib on the
   host); it ends at the stored pulse count or where the data does. A
   standard block the trap loaded, followed by a pulse block: its pause
-  plays in real time first (the lessons).
+  plays in real time first, and before a data block's lead-in (a turbo
+  block, or a tone with sync and data after it) the tape then holds until
+  a loader polls (1000 EAR reads a frame), or 30 s (the lessons).
 - `beta.c`: WD1793 (types I-IV, no rotation timing except the index pulse:
   4 ms every 200 ms from the T-state clock, and a sector's pass, 12.5 ms:
   a READ/WRITE SECTOR byte not taken by then is lost data, the chip goes
@@ -233,6 +235,27 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   (not before a stop: Force Fighter LOADs during it and the tape then
   stopped). Found by loading Speedlock tapes as CSW, which plays every
   block in real time (2026-12-02).
+- **A dump can lose the silence a loader needs**: Enduro Racer's
+  [SpeedLock 7] decrypts its loader for 22 s after its 8 KB code block
+  (bytecode run through the ROM calculator's routines, counting tape
+  edges), but the dump has 5 ms of pause there, and the first two turbo
+  blocks played past (a black screen, whatever the speed or ROM). Other
+  dumps of that loader have 25 s of tones in that place (Hyper Sports, Out
+  Run: "Decryption"), and with 30 s of silence put in, the dump loaded.
+  So after a trapped block the tape holds before a data block's lead-in
+  until a loader polls (2026-12-03). Not before tones on their own: those
+  tapes' decryption counts the tones' edges, and held there (a first
+  version), Hyper Sports, Out Run, Phantom Club and Hybrid reset the
+  machine. A loader already polling (Power Drift, Gutz) never stops.
+- **A 1989 loader in bank 3 fails on the 128 and +2 only**: Ninja
+  Warriors' [SpeedLock 4] pages bank 3 in (`OUT (C)` to $7FFD, $13) and
+  runs its loader there. Banks 1, 3, 5, 7 are contended on the 128 and +2,
+  so each edge pass is slower, a "one" bit counts 28-29 passes where the
+  loader wants over 30 (41 uncontended), and every block fails. The +2A
+  and +3 contend banks 4-7: there (and in 48 BASIC, paging locked at bank
+  0) it loads. Our missing internal-cycle contention makes the 128 faster
+  in such code than a real one, not slower: a real 128 fails too. The
+  host's `+3` loads it to the menu.
 - **Acceleration's loop match took a NOP for RET cc**: the table's 0 at
   that place matched BleepLoad's `RRA; NOP` loop, counted at the ROM's 59
   T-states a pass instead of 58: pulses 1.7% short, and Hybrid's load
@@ -266,7 +289,8 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   <path>|play|stop|rewind | snap <path> | peek <hex> | dump <file> |
   reset`), `ZX_STATUS=<n>`, `ZX_TRACE=<pc>[:<n>]` + `ZX_TRACE_FRAME` +
   `ZX_RING=<n>` (the n instructions before), `ZX_WAV`, `ZX_QUIET`,
-  `ZX_BETALOG` (WD1793 commands), `ZX_NOACCEL`. Script lines run in file
+  `ZX_BETALOG` (WD1793 commands), `ZX_NOACCEL`, `ZX_PCLOG=<pc>` (a line
+  of registers each time PC gets there: what a loader's routine gets). Script lines run in file
   order: keep them sorted by frame (a line before a later one waits for
   it: screenshots listed after the keys all came out at the last key's
   frame).
@@ -282,7 +306,11 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   Z-RLE, loaded by the Tape Loader in real time (a poke and the border).
   Each of seven faults planted in turn fails its cases (drift, the
   escape, one window only, the count, a zlib header assumed, the rate's
-  third byte, the block's pause). The TOSEC set has no CSW tape (one
+  third byte, the block's pause). And the hold after a trapped block
+  (`hold`): a program saved as standard blocks (5 ms of pause) waits 10 s,
+  then loads CODE saved as $11 blocks with the ROM's timings; and a
+  program that only waits, its tape held, then playing after 30 s (both
+  fail without the hold). The TOSEC set has no CSW tape (one
   bad dump's garbage): `tzxcheck.py csw <tape> <out.tzx> <zx_host>`
   makes one from any tape through the player's own signal, stops kept.
   Tank (Speedlock 4) and Gutz (Speedlock 7) as 44.1 kHz Z-RLE load to
@@ -304,11 +332,23 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
     asks for side B, which that dump doesn't have ("wrong block" as the
     tape plays on). Image Works' other dump loads to its menu.
   - Enduro Racer [a2]: a broken file (block 24's ID $2F); [a] and the
-    plain dump are in play. Its [SpeedLock 7] dump fails with and
-    without fast loading, and from 48 BASIC.
-  - Ninja Warriors [SpeedLock 4]: loads from 48 BASIC; in 128 mode its
-    Speedlock loader reads every block and accepts none (the untagged
-    dump, an unprotected re-save, loads on the 128).
+    plain dump are in play. Its [SpeedLock 7] dump lacks the silence its
+    loader decrypts in: in play since the hold (2026-12-03, the lessons),
+    from the Tape Loader and 48 BASIC; without fast loading it plays on
+    and fails, as on a real deck.
+  - Ninja Warriors [SpeedLock 4]: its loader runs in bank 3, contended on
+    the 128 and +2: it loads on the +3 and from 48 BASIC (the lessons; the
+    untagged dump, an unprotected re-save, loads on the 128).
+  - Athena (both dumps), Road Runner [SpeedLock 4] and Bride of
+    Frankenstein [a3] end on a black screen in both builds (found
+    2026-12-03; the survey lists only pictures that differ): the same
+    kind of decrypting code, and its "decryption beeps" run out first
+    (Athena's last 15.5 s, our decryption takes 17.1 s): the loader starts
+    after the first turbo block (`TODO.md`).
+  - The hold's survey (2026-12-03): 163 of 166 the same; Enduro Racer in
+    play; Earthlight and Wonder Boy the same scenes, a few frames later
+    (their loaders sample slower in the pause, accelerated, and the tape
+    waits 2-3 frames for detection).
   - Hybrid (BleepLoad): fails at 1 of 7 start frames with acceleration,
     none without; the other 15 BleepLoad tapes end alike at 4 start
     frames. The tape played 1.34% slower (TZX's 3.5 MHz T-states as the

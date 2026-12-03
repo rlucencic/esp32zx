@@ -9,7 +9,8 @@
  * Fast loading (the default): at LD-BYTES ($056B, past its setup) with the
  * tape at the start of a standard-speed block, the block goes straight into
  * memory and the routine returns; a turbo or custom block after it starts
- * the tape playing in real time. Without fast loading the tape plays when
+ * the tape playing in real time, after the loaded block's pause and once a
+ * loader polls for it (see tape_trap_load()). Without fast loading the tape plays when
  * the ROM's loader starts. SA-BYTES ($04C2) appends a block to an inserted
  * .TAP file.
  *
@@ -77,9 +78,13 @@ static struct {
     int loop_start, loop_count;
     uint32_t loaded, saved;
     /* Loader detection: EAR reads this frame, frames of polling or not */
-    uint32_t reads;
+    uint32_t reads, last_reads;         /* (last_reads: the frame before's) */
     int busy_frames, idle_frames;
     bool auto_play;                     /* playing because a loader polls */
+    /* After a trapped block: a data block's lead-in after its pause waits for a loader */
+    bool hold;                          /* stop there unless one polls */
+    bool held;                          /* stopped there: a loader starts it */
+    int held_frames;
 } t;
 
 enum { PH_START, PH_PILOT, PH_SYNC1, PH_SYNC2, PH_DATA, PH_PAUSE, PH_TONE, PH_PULSES,
@@ -372,6 +377,7 @@ static void rewind_state(void)
     t.phase = PH_START;
     t.level = false;
     t.loop_count = 0;
+    t.hold = t.held = false;
 }
 
 bool zx_tape_insert(const char *path)
@@ -435,6 +441,7 @@ void zx_tape_rewind(void)
 void zx_tape_play(bool play)
 {
     t.auto_play = false;
+    t.held = false;
     if (play && s_tape.data && !t.playing) {
         t.next_t = zx_now();
         if (t.blk >= s_tape.blocks) {
@@ -790,10 +797,34 @@ static bool next_segment(uint32_t *len, int *kind)
     }
 }
 
+#define LOADER_READS    1000            /* a loader's EAR reads a frame (detect_loader()) */
+#define QUIET_READS     100
+#define HOLD_FRAMES     1500            /* 30 s: then the held tape plays anyway */
+
+/* At a data block's lead-in after a trapped block (its pause played): stop
+ * there unless a loader polls (the frame before), for detect_loader() to
+ * start
+ */
+static bool hold_here(void)
+{
+    t.hold = false;
+    if (t.last_reads >= LOADER_READS) {
+        return false;
+    }
+    t.playing = false;
+    t.held = true;
+    t.held_frames = 0;
+    t.busy_frames = 0;
+    return true;
+}
+
 /* Play up to now */
 static void advance(uint64_t now)
 {
     while (t.playing && t.next_t <= now) {
+        if (t.hold && (!t.started || t.phase == PH_START) && hold_here()) {
+            break;
+        }
         uint32_t len;
         int kind;
         if (!next_segment(&len, &kind)) {
@@ -956,15 +987,14 @@ bool tape_ear(void)
 }
 
 /* A loader polls the EAR input thousands of times a frame (a game reading
- * its keys a few dozen): play while one does, pause when it stops for 2 s
+ * its keys a few dozen): play while one does, pause when it stops for 2 s.
+ * A tape held after a trapped block plays after 30 s without one.
  */
-#define LOADER_READS    1000
-#define QUIET_READS     100
-
 static void detect_loader(void)
 {
     uint32_t reads = t.reads;
     t.reads = 0;
+    t.last_reads = reads;
     if (s_tape.data == NULL) {
         return;
     }
@@ -974,6 +1004,8 @@ static void detect_loader(void)
             zx_tape_play(true);
             t.auto_play = true;
             t.idle_frames = 0;
+        } else if (t.held && ++t.held_frames >= HOLD_FRAMES) {
+            zx_tape_play(true);
         }
     } else if (t.auto_play) {
         t.idle_frames = reads < QUIET_READS ? t.idle_frames + 1 : 0;
@@ -1040,6 +1072,41 @@ static void skip_silent(void)
         }
         t.blk++;
     }
+}
+
+/* Whether block n begins a loader's data: a turbo block, generalized data
+ * with a pilot, or a tone that sync pulses and data (or data) follow. Not
+ * tones on their own: the "decryption" tones some Speedlock 3 and 4 tapes
+ * have after a trapped block are counted by the code that decrypts the
+ * loader meanwhile (Hyper Sports, Out Run: held, they reset the machine)
+ */
+static bool data_lead_in(int n)
+{
+    int seen = 0;
+    for (; n < s_tape.blocks && seen < 3; n++) {
+        uint8_t id = s_tape.data[s_tape.block[n]];
+        if (!(id < 0x21 || id == 0x23 || id == 0x24 || id == 0x25 || id == 0x2B)) {
+            continue;                   /* (groups, information: no sound) */
+        }
+        const uint8_t *p = s_tape.data + s_tape.block[n];
+        if (seen == 0) {
+            if (id == 0x11) {
+                return true;
+            }
+            if (id == 0x19) {
+                return le32(p + 7) && le32(p + 13);     /* pilot and data symbols (TOTP, TOTD) */
+            }
+            if (id != 0x12) {
+                return false;
+            }
+        } else if (id == 0x14) {
+            return true;
+        } else if (id != 0x13 || seen == 2) {
+            return false;
+        }
+        seen++;
+    }
+    return false;
 }
 
 static inline void poke(uint16_t a, uint8_t v)
@@ -1133,6 +1200,11 @@ bool tape_trap_load(void)
      * may need that time to get ready (Speedlock's decrypt themselves in
      * the 9 s Gutz's BASIC block leaves them, and missed the next block's
      * 1 s pilot without them: 35 of a sample of 166 TOSEC tapes hung).
+     * Then, before a data block's lead-in (data_lead_in()), the tape holds
+     * unless a loader polls: Enduro Racer's [SpeedLock 7] decrypts for 22 s
+     * after a block whose pause is 5 ms (its tape had more: other dumps of
+     * that loader have 25 s of tones there), and its first two turbo blocks
+     * played past meanwhile.
      * Not before a stop block: a LOAD meanwhile met a tape that then
      * stopped (Force Fighter)
      */
@@ -1141,13 +1213,16 @@ bool tape_trap_load(void)
     uint32_t nn;
     if (t.blk < s_tape.blocks && !standard_block(&nb, &nn)) {
         uint8_t id = s_tape.tzx ? s_tape.data[s_tape.block[t.blk]] : 0;
-        if ((id >= 0x11 && id <= 0x15) || id == 0x18 || id == 0x19) {
+        bool pulses = (id >= 0x11 && id <= 0x15) || id == 0x18 || id == 0x19;
+        bool lead_in = s_tape.tzx && data_lead_in(t.blk);
+        if (pulses && pause_ms) {
             t.blk = loaded_blk;
             t.started = true;
             t.pause_ms = pause_ms;
             t.phase = PH_PAUSE;
         }
         zx_tape_play(true);
+        t.hold = lead_in;
     } else {
         t.playing = false;
     }

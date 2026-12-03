@@ -32,6 +32,8 @@
  *   ZX_TRACE=<pc>[:<n>]     disassemble n instructions from when PC is reached
  *   ZX_TRACE_FRAME=<f>      ... from frame f on
  *   ZX_RING=<n>             ... after the n instructions before it
+ *   ZX_PCLOG=<pc>           a line each time PC reaches it: frame, T-state, registers
+ *                           (what a loader's routine gets, run after run)
  *   ZX_WAV=<file>           record the sound (stereo WAV)
  *   ZX_QUIET                no summary
  *   ZX_DEBUG=<port>         serve the debugger (esp32emu's docs/debugger.md) on
@@ -116,6 +118,14 @@ static void print_state(const z80_t *c)
 
 void z80_host_hook(void)
 {
+    static int pclog = -2;
+    if (pclog == -2) {
+        pclog = getenv("ZX_PCLOG") ? (int)strtol(getenv("ZX_PCLOG"), NULL, 16) : -1;
+    }
+    if (pclog >= 0 && z80.pc.w == pclog) {
+        printf("pc %04X frame %u t=%d AF=%04X BC=%04X DE=%04X HL=%04X IX=%04X SP=%04X\n", z80.pc.w, s_frame_now, z80.t,
+               z80.af.w, z80.bc.w, z80.de.w, z80.hl.w, z80.ix.w, z80.sp.w);
+    }
     if (!s_trace_on) {
         return;
     }
