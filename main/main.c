@@ -544,6 +544,11 @@ static void tape_text(char *text, size_t len)
 {
     zx_tape_status_t ts;
     zx_tape_status(&ts);
+    if (ts.cd_length && (ts.block == ts.blocks || ts.cd_seconds)) {
+        snprintf(text, len, "CD %u/%u s, %s", ts.cd_seconds, ts.cd_length,
+                 ts.playing ? "playing" : ts.cd_seconds ? "stopped" : "ready (Kempston)");
+        return;
+    }
     snprintf(text, len, "block %d of %d%s%s", ts.block < ts.blocks ? ts.block + 1 : ts.blocks, ts.blocks,
              ts.playing ? ", playing" : ", stopped", ts.fast ? "" : ", real time");
 }

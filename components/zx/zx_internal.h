@@ -88,6 +88,7 @@ uint16_t audio_beeper_changes(void);    /* the beeper's changes in the last fram
 /* ---- tape.c ---- */
 
 void tape_reset(void);
+uint8_t tape_cd_fire(void);
 bool tape_ear(void);                    /* the tape's level now */
 bool tape_inserted(void);
 bool tape_trap_load(void);              /* at the ROM's LD-BYTES: true if handled */

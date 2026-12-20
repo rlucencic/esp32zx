@@ -197,6 +197,37 @@ and so on). F9 starts or stops the tape, F10 rewinds it.
 F11 switches it between Kempston, Sinclair (keys 6–0) and cursor (5–8, 0);
 F12 makes the cursor keys the joystick as well, with Alt as fire.
 
+### Codemasters CD Games Pack (1989)
+
+Use the Spectrum 66-track ZIP and [CDLoader.tap](https://www.spectrumforeveryone.com/features/inside-codemasters-cd-games-pack/).
+Run this on a computer with Python 3 and choose a new output directory.
+
+```sh
+python3 tools/cdpack.py "/path/to/CD Games Pack.zip" CDLoader.tap cd-games
+```
+
+The converter reads the CUE and IMG, checks the game blocks and tries the
+second copy if a track is damaged. It skips the volume test and produces
+32 game tracks (including variants) and a picture show. Each TZX includes
+the cassette loader and a custom 0x35 block with the CD signal. Other tape
+players may load only the cassette portion.
+
+1. Copy the TZX files to the SD card or upload them on the web page. Insert one converted file into **Tape**.
+2. Select the **Kempston** joystick (F11 cycles the options). Start the
+   Spectrum and choose **Tape Loader** with Enter.
+3. At the CD menu press **K**, then **Enter**. Hold **Q + U + I + T**
+   together briefly. Skip the volume test.
+4. Playback starts when the loader polls the joystick. Allow about a
+   minute for a game. The status shows elapsed and total CD seconds.
+
+The signal goes to Kempston fire. Leave fire released and let the track
+run uninterrupted. If loading fails or you switch tracks, reset with
+the desired file inserted and repeat from step 2.
+
+To test the CD loader on the host with local ROMs, run
+`make -C components/zx/host` and
+`python3 tools/cdcheck.py cd-games/CD\ 02*.tzx`.
+
 ## Configuration
 
 `idf.py menuconfig` → **Emulator board**:

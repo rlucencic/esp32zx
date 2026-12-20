@@ -162,6 +162,7 @@ void zx_tape_fast(bool fast);
 
 typedef struct {
     bool inserted, playing, fast;
+    unsigned cd_seconds, cd_length; /* optional Kempston CD track */
     int block, blocks;          /* current block (0 ..), how many */
     uint32_t loaded, saved;     /* blocks loaded and saved at once */
 } zx_tape_status_t;

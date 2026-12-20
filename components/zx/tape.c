@@ -42,6 +42,8 @@ typedef struct {
     uint32_t size;
     uint32_t *block;                    /* offsets: TAP a block's length word, TZX its ID */
     int blocks;
+    const uint8_t *cd;
+    uint32_t samples;
 } tape_file_t;
 
 static tape_file_t s_tape;
@@ -50,6 +52,9 @@ enum { SEG_TOGGLE, SEG_LOW, SEG_HIGH, SEG_KEEP };
 
 static struct {
     bool playing, fast;
+    uint32_t cd_ticks;
+    unsigned cd_reads;
+    bool cd_playing;
     bool level;
     uint64_t next_t;                    /* when the current segment ends */
     int blk;                            /* block being played */
@@ -304,7 +309,13 @@ static uint32_t tzx_block_len(const uint8_t *p, uint32_t avail)
     case 0x2B: n = 6; break;
     case 0x31: NEED(3); n = 3 + p[2]; break;
     case 0x33: NEED(2); n = 2 + p[1] * 3; break;
-    case 0x35: NEED(21); n = 21 + le32(p + 17); break;
+    case 0x35:
+        NEED(21);
+        if (le32(p + 17) > avail - 21) {
+            return 0;
+        }
+        n = 21 + le32(p + 17);
+        break;
     case 0x5A: n = 10; break;
     default:
         /* the extension rule: a 32-bit length after the ID */
@@ -330,6 +341,13 @@ static bool index_blocks(tape_file_t *f)
         while (pos < f->size && f->blocks < MAX_BLOCKS) {
             uint32_t n = tzx_block_len(f->data + pos, f->size - pos);
             if (n == 0) {
+                break;
+            }
+            /* Optional final Custom Info block: CD cable, independent of EAR. */
+            if (n > 21 && pos + n == f->size && f->data[pos] == 0x35 &&
+                !memcmp(f->data + pos + 1, "ZXCD-KEMPSTON-01", 16)) {
+                f->cd = f->data + pos + 21;
+                f->samples = (n - 21) * 8;
                 break;
             }
             f->block[f->blocks++] = pos;
@@ -375,6 +393,8 @@ static bool has_ext(const char *name, const char *ext)
 static void rewind_state(void)
 {
     csw_close();
+    t.cd_playing = false;
+    t.cd_ticks = t.cd_reads = 0;
     t.blk = 0;
     t.started = false;
     t.phase = PH_START;
@@ -441,8 +461,22 @@ void zx_tape_rewind(void)
     rewind_state();
 }
 
+/* MSB-first at 44.1 kHz. Even MAX_TAPE fits in 32 bits of elapsed
+ * T-states. Use a fixed-point multiplier on the port read hot path. */
+static uint32_t cd_sample(uint32_t ticks)
+{
+    return ((uint64_t)ticks * ((44100ULL << 32) / ZX_CLOCK_HZ)) >> 32;
+}
+
 void zx_tape_play(bool play)
 {
+    if (s_tape.cd && (t.cd_ticks || (t.blk == s_tape.blocks && !t.playing))) {
+        if (play && cd_sample(t.cd_ticks) >= s_tape.samples) {
+            t.cd_ticks = 0;
+        }
+        t.cd_playing = play;
+        return;
+    }
     t.auto_play = false;
     t.held = false;
     if (play && s_tape.data && !t.playing) {
@@ -462,7 +496,9 @@ void zx_tape_fast(bool fast)
 void zx_tape_status(zx_tape_status_t *s)
 {
     s->inserted = s_tape.data != NULL;
-    s->playing = t.playing;
+    s->playing = t.playing || t.cd_playing;
+    s->cd_seconds = cd_sample(t.cd_ticks) / 44100;
+    s->cd_length = s_tape.samples / 44100;
     s->fast = t.fast;
     s->block = t.blk;
     s->blocks = s_tape.blocks;
@@ -1059,8 +1095,31 @@ static void detect_loader(void)
     }
 }
 
+/* CD player connected to pin 6 (fire). Start on sustained port polling. */
+uint8_t tape_cd_fire(void)
+{
+    if (!s_tape.cd) {
+        return 0;
+    }
+    t.cd_reads++;
+    if (!t.cd_playing) {
+        return 0;
+    }
+    uint32_t i = cd_sample(t.cd_ticks + z80.t);
+    return i < s_tape.samples && (s_tape.cd[i / 8] & (128 >> (i % 8))) ? 0x10 : 0;
+}
+
 void tape_frame_end(void)
 {
+    if (t.cd_playing) {
+        t.cd_ticks += ZX_FRAME_T;
+        if (cd_sample(t.cd_ticks) >= s_tape.samples) {
+            t.cd_playing = false;
+        }
+    } else if (s_tape.cd && !t.cd_ticks && t.cd_reads > 100) {
+        t.cd_playing = true;
+    }
+    t.cd_reads = 0;
     if (t.playing) {
         advance(zx.clock + ZX_FRAME_T);
     }
@@ -1069,6 +1128,9 @@ void tape_frame_end(void)
 
 void tape_reset(void)
 {
+    if (s_tape.cd) {
+        rewind_state();
+    }
     t.playing = false;
 }
 

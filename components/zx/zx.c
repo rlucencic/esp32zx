@@ -101,7 +101,7 @@ static uint8_t ZX_HOT io_in(uint16_t port, int at)
         return beta_in(port);
     }
     if ((lo & 0xE0) == 0 && input_kempston_present()) {
-        return input_kempston();
+        return input_kempston() | tape_cd_fire();
     }
     if ((port & 0xC002) == 0xC000) {
         return ay_read();
