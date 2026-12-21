@@ -106,6 +106,26 @@ void zx_audio_enable(bool enable);
 int zx_audio_render(int16_t *dst, int frames);
 int zx_audio_pending(void);
 
+/* ---- Interface 2 ROM cartridges ----
+ *
+ * Sinclair's ZX Interface 2 takes a 16 KB ROM cartridge over the internal
+ * ROM through the expansion port's ROMCS line: the cartridge at 0000-3FFF
+ * whichever ROM the 128's paging selects, and the Spectrum starts it at
+ * reset. The 128 and +2 have ROMCS; the +2A/+3 replaced it with ROM1OE and
+ * ROM2OE, so a cartridge isn't seen there (it stays inserted, unmapped).
+ * No tape traps or Beta 128 while one is mapped: neither ROM is there.
+ * Insert and eject while the machine is paused, then zx_reset(): a
+ * cartridge goes in with the power off.
+ */
+#define ZX_CART_SIZE            16384
+
+/* False if the file isn't a 16 KB image (a bad one leaves the old one in) */
+bool zx_cart_insert(const char *path);
+void zx_cart_eject(void);
+const char *zx_cart_path(void);
+/* A cartridge is in and mapped (not on the +3) */
+bool zx_cart_mapped(void);
+
 /* ---- Floppy disks: drives 0 (A:) and 1 (B:) ----
  *
  * By the image: .DSK goes to the +3's uPD765, .TRD and .SCL to the Beta

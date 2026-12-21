@@ -40,9 +40,62 @@ static int rom_number(void)
     return (zx.p7ffd >> 4) & 1;
 }
 
+/* ---- Interface 2: a ROM cartridge over the internal ROM (ROMCS) ---- */
+
+static struct {
+    uint8_t *rom;               /* ZX_CART_SIZE bytes */
+    char path[256];
+} s_cart;
+
+bool zx_cart_mapped(void)
+{
+    return s_cart.rom != NULL && !zx.plus3;     /* the +2A/+3 have no ROMCS */
+}
+
+bool zx_cart_insert(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        return false;
+    }
+    uint8_t *rom = NULL;
+    long size = -1;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        size = ftell(f);
+    }
+    if (size == ZX_CART_SIZE && fseek(f, 0, SEEK_SET) == 0) {
+        rom = zx_malloc(ZX_CART_SIZE);
+        if (rom != NULL && fread(rom, 1, ZX_CART_SIZE, f) != ZX_CART_SIZE) {
+            free(rom);
+            rom = NULL;
+        }
+    }
+    fclose(f);
+    if (rom == NULL) {
+        ZX_LOG("not an Interface 2 cartridge (16384 bytes): %s (%ld bytes)", path, size);
+        return false;
+    }
+    free(s_cart.rom);
+    s_cart.rom = rom;
+    snprintf(s_cart.path, sizeof(s_cart.path), "%s", path);
+    return true;
+}
+
+void zx_cart_eject(void)
+{
+    free(s_cart.rom);
+    s_cart.rom = NULL;
+    s_cart.path[0] = 0;
+}
+
+const char *zx_cart_path(void)
+{
+    return s_cart.rom != NULL ? s_cart.path : NULL;
+}
+
 bool zx_basic_rom(void)
 {
-    if (zx.trdos_active || (zx.plus3 && (zx.p1ffd & 1))) {
+    if (zx.trdos_active || (zx.plus3 && (zx.p1ffd & 1)) || zx_cart_mapped()) {
         return false;
     }
     return rom_number() == (zx.plus3 ? 3 : 1);
@@ -61,7 +114,8 @@ void mem_update(void)
     }
     for (int i = 0; i < 4; i++) {
         if (banks[i] < 0) {
-            const uint8_t *rom = zx.trdos_active ? zx.cfg.trdos : zx.cfg.rom + rom_number() * ZX_ROM_SIZE;
+            const uint8_t *rom = zx_cart_mapped() ? s_cart.rom :
+                                 zx.trdos_active ? zx.cfg.trdos : zx.cfg.rom + rom_number() * ZX_ROM_SIZE;
             z80_rd[i] = (uint8_t *)rom;
             z80_wr[i] = s_rom_sink;
             z80_contended[i] = 0;
@@ -178,7 +232,7 @@ void zx_reset(void)
     /* A Beta 128 with a disk in A: boots TR-DOS, which wants the 48 BASIC
      * ROM behind it
      */
-    zx.trdos_active = !zx.plus3 && zx.cfg.trdos && beta_has_disk(0);
+    zx.trdos_active = !zx.plus3 && zx.cfg.trdos && beta_has_disk(0) && !zx_cart_mapped();
     if (zx.trdos_active) {
         zx.p7ffd = 0x10;
     }

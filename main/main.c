@@ -52,9 +52,9 @@ static void storage(bool sd_card)
     emu_set_drive_info(sd_card ? "Disks, tapes and snapshots on the SD card" : "No SD card: no disks or tapes");
 }
 
-/* ---- Drives: A:, B:, the tape, the snapshot ---- */
+/* ---- Drives: A:, B:, the tape, the snapshot, the Interface 2 cartridge ---- */
 
-enum { DRIVE_A, DRIVE_B, DRIVE_TAPE, DRIVE_SNAPSHOT, DRIVES };
+enum { DRIVE_A, DRIVE_B, DRIVE_TAPE, DRIVE_SNAPSHOT, DRIVE_CART, DRIVES };
 
 #define BLANK_TAPE      1               /* "size" of a new empty tape */
 
@@ -73,6 +73,27 @@ static bool is_snapshot(const char *name)
 {
     return has_ext(name, ".sna") || has_ext(name, ".z80");
 }
+
+/* An Interface 2 cartridge: a .rom in zx/roms that isn't one of the
+ * Spectrum's own ROMs (those override the flashed ones). Both are 16 KB
+ * images: only the name and the drive tell them apart.
+ */
+static bool is_cart(const char *name)
+{
+    const char *base = strrchr(name, '/');
+    base = base ? base + 1 : name;
+    if (!has_ext(base, ".rom")) {
+        return false;
+    }
+    for (int r = 0; r < ROM_COUNT; r++) {
+        if (strcasecmp(base, rom_store_name(r)) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static const char s_no_if2[] = "The +3 has no ROMCS line: Interface 2 cartridges don't work on it.";
 
 /* ---- Starting ---- */
 
@@ -116,7 +137,10 @@ static bool start(void)
     zx_joystick_type(settings.joystick);
     zx_tape_fast(settings.tape_fast);
     s_started = true;
-    if (s_snapshot[0] && !zx_snapshot_load(s_snapshot)) {
+    if (zx_cart_path() && !zx_cart_mapped()) {
+        emu_set_message(s_no_if2);
+    }
+    if (s_snapshot[0] && !zx_cart_mapped() && !zx_snapshot_load(s_snapshot)) {
         ESP_LOGW(TAG, "can't load %s", s_snapshot);
     }
     ESP_LOGI(TAG, "%s: %s", model_full[model], s_rom_text);
@@ -405,8 +429,9 @@ static const emu_choice_t choices[] = {
 
 /* ---- Drives ---- */
 
-static const char *const extensions[] = { ".dsk", ".trd", ".scl", ".tap", ".tzx", ".sna", ".z80", NULL };
-static const char *const drive_names[] = { "A:", "B:", "Tape", "Snapshot" };
+static const char *const extensions[] = { ".dsk", ".trd", ".scl", ".tap", ".tzx", ".sna", ".z80", ".rom", NULL };
+static const char *const cart_extensions[] = { ".rom", NULL };
+static const char *const drive_names[] = { "A:", "B:", "Tape", "Snapshot", "Cartridge" };
 static const disks_size_t sizes[] = {
     { ZX_TRD_BYTES, "640 KB TR-DOS disk (128K, +2)" },
     { ZX_PLUS3_BYTES, "173 KB +3 disk" },
@@ -418,13 +443,14 @@ static bool accepts(int drive, const char *name)
     switch (drive) {
     case DRIVE_TAPE: return is_tape(name);
     case DRIVE_SNAPSHOT: return is_snapshot(name);
+    case DRIVE_CART: return is_cart(name);
     default: return zx_disk_fits(settings.model, name);
     }
 }
 
 static bool takes_blank(int drive)
 {
-    return drive != DRIVE_SNAPSHOT;
+    return drive != DRIVE_SNAPSHOT && drive != DRIVE_CART;
 }
 
 static uint32_t default_size(int drive)
@@ -450,10 +476,29 @@ static bool insert(int drive, const char *path)
         return zx_tape_insert(path);
     case DRIVE_SNAPSHOT:
         /* loads now, and again whenever the machine starts */
+        if (zx_cart_mapped()) {
+            emu_set_message("A snapshot needs the Spectrum's own ROM: take the cartridge out first.");
+            return false;
+        }
         if (s_started && !zx_snapshot_load(path)) {
             return false;
         }
         snprintf(s_snapshot, sizeof(s_snapshot), "%s", path);
+        return true;
+    case DRIVE_CART:
+        /* in with the power off: the machine starts again with it */
+        if (settings.model == ZX_MODEL_PLUS3) {
+            emu_set_message(s_no_if2);
+            return false;
+        }
+        if (!zx_cart_insert(path)) {
+            emu_set_message("Not an Interface 2 cartridge: those are 16 KB .ROM images.");
+            return false;
+        }
+        s_snapshot[0] = 0;              /* (it would load over the cartridge at every start) */
+        if (s_started) {
+            zx_reset();
+        }
         return true;
     default:
         return zx_disk_insert(drive, path);
@@ -465,6 +510,15 @@ static void eject(int drive)
     switch (drive) {
     case DRIVE_TAPE: zx_tape_eject(); break;
     case DRIVE_SNAPSHOT: s_snapshot[0] = 0; break;
+    case DRIVE_CART:
+        if (zx_cart_path()) {
+            bool mapped = zx_cart_mapped();
+            zx_cart_eject();
+            if (s_started && mapped) {
+                zx_reset();
+            }
+        }
+        break;
     default: zx_disk_eject(drive); break;
     }
 }
@@ -474,6 +528,7 @@ static const char *path(int drive)
     switch (drive) {
     case DRIVE_TAPE: return zx_tape_path();
     case DRIVE_SNAPSHOT: return s_snapshot[0] ? s_snapshot : NULL;
+    case DRIVE_CART: return zx_cart_path();
     default: return zx_disk_path(drive);
     }
 }
@@ -482,7 +537,7 @@ static bool write_protected(int drive)
 {
     switch (drive) {
     case DRIVE_TAPE: return zx_tape_path() && !has_ext(zx_tape_path(), ".tap");
-    case DRIVE_SNAPSHOT: return true;
+    case DRIVE_SNAPSHOT: case DRIVE_CART: return true;
     default: return zx_disk_write_protected(drive);
     }
 }
@@ -495,8 +550,9 @@ static bool create(const char *path, uint32_t bytes)
 static const disks_config_t disks = {
     .folder = "zx",
     .extensions = extensions,
-    .description = "Disks (.DSK .TRD .SCL), tapes (.TAP .TZX), snapshots (.SNA .Z80)",
-    .title = "Disks, tape and snapshot",
+    .cart_extensions = cart_extensions,
+    .description = "Disks (.DSK .TRD .SCL), tapes (.TAP .TZX), snapshots (.SNA .Z80), Interface 2 cartridges (.ROM)",
+    .title = "Disks, tape, snapshot and cartridge",
     .button = "Disks",
     .nvs_namespace = "zxdisks",
     .drives = DRIVES,
@@ -638,7 +694,9 @@ static void status(emu_json_t *j, int section)
         static const char *const roms_plus3[4] = { "the editor", "the syntax checker", "+3DOS", "48 BASIC" };
         unsigned rom = ((s.port_7ffd >> 4) & 1) | (plus3 ? (s.port_1ffd >> 1) & 2 : 0);
         char now[40];
-        if (s.trdos) {
+        if (zx_cart_mapped()) {
+            snprintf(now, sizeof(now), "the Interface 2 cartridge");
+        } else if (s.trdos) {
             snprintf(now, sizeof(now), "TR-DOS");
         } else if (plus3 && (s.port_1ffd & 1)) {
             snprintf(now, sizeof(now), "RAM");
@@ -726,6 +784,9 @@ static void status(emu_json_t *j, int section)
                    ts.saved, tape ? text : NULL);
     const char *snap = disks_name(DRIVE_SNAPSHOT);
     emu_json_drive(j, drive_names[DRIVE_SNAPSHOT], snap, true, false, 0, 0, NULL);
+    const char *cart = disks_name(DRIVE_CART);
+    emu_json_drive(j, drive_names[DRIVE_CART], cart, true, false, 0, 0,
+                   !cart ? NULL : zx_cart_mapped() ? "Interface 2: over the ROM" : "not seen: the +3 has no ROMCS");
 }
 
 /* ---- Console ---- */

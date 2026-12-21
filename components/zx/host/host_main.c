@@ -15,6 +15,7 @@
  *                           and "stop" where the tape stops
  *   ZX_SLOW                 no fast tape loading
  *   ZX_SNAP=<file>          snapshot (.sna, .z80), loaded after 100 frames
+ *   ZX_CART=<file>          an Interface 2 cartridge (16 KB .rom), in from the start
  *   ZX_JOY=<0|1|2>          joystick: Kempston, Sinclair, cursor
  *   ZX_SCRIPT=<file>        lines "<frame> <command>":
  *                             type <text>          type it (\n for ENTER)
@@ -25,6 +26,7 @@
  *                             eject <d>
  *                             tape <path> | play | stop | rewind
  *                             snap <path>
+ *                             cart <path> | eject  Interface 2 cartridge in or out, then a reset
  *                             peek <hex addr>      print the byte there
  *                             dump <file>          the 64 KB the CPU sees
  *                             reset
@@ -255,6 +257,13 @@ static void run_script(uint32_t frame)
             } else if (!zx_tape_insert(l->arg)) {
                 printf("host: can't insert tape %s\n", l->arg);
             }
+        } else if (strcmp(l->cmd, "cart") == 0) {
+            if (strcmp(l->arg, "eject") == 0) {
+                zx_cart_eject();
+            } else if (!zx_cart_insert(l->arg)) {
+                printf("host: can't insert cartridge %s\n", l->arg);
+            }
+            zx_reset();
         } else if (strcmp(l->cmd, "snap") == 0) {
             if (!zx_snapshot_load(l->arg)) {
                 printf("host: can't load %s\n", l->arg);
@@ -355,6 +364,9 @@ int main(int argc, char **argv)
         if (path && !zx_disk_insert(d, path)) {
             fprintf(stderr, "can't insert %s\n", path);
         }
+    }
+    if (getenv("ZX_CART") && !zx_cart_insert(getenv("ZX_CART"))) {
+        fprintf(stderr, "can't insert cartridge %s\n", getenv("ZX_CART"));
     }
     if (!zx_init(&cfg)) {
         fprintf(stderr, "zx_init failed\n");

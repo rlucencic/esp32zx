@@ -98,6 +98,15 @@ core this one shares with the CPC, the C128 and the MSX.
 - **`.SNA`** (48K and 128K) and **`.Z80`** (versions 1 to 3, compressed or
   not); a 48K snapshot runs in 48K mode
 
+**Interface 2 cartridges**
+- Sinclair's ZX Interface 2: a 16 KB **`.ROM`** cartridge in the
+  **Cartridge** drive takes the internal ROM's place (the ROMCS line) and
+  starts at reset, on the 128K and +2. The +2A/+3 has no ROMCS, so the +3
+  model doesn't see one (as the real one). Cartridges live in
+  the SD card's `zx/roms`, beside the Spectrum's own ROMs, which never go into the drive;
+  a file of another size is refused. Its two joystick ports are the
+  **Sinclair** joystick setting. No snapshots while a cartridge is in.
+
 **Around it**
 - **Setup screen** before the Spectrum starts, and any time while it runs
   (hold the top-right corner for 2 seconds): WiFi, Bluetooth pairing,
@@ -182,6 +191,7 @@ folder: esp32emu's `tools/sd_folders.ps1` moves them.
 | Use a +3 disk | Insert the `.DSK` into **A:** on the +3: **Loader** in the menu boots it; `CAT`, `LOAD "name"` |
 | Use a TR-DOS disk | Insert the `.TRD`/`.SCL` into **A:** on the 128K or +2 and reset: TR-DOS starts (`RUN` runs its boot file, `LIST` shows the catalogue); from BASIC, `RANDOMIZE USR 15616` |
 | Load a snapshot | Insert the `.SNA`/`.Z80` into **Snapshot**: it starts at once (and again when the Spectrum is restarted) |
+| Play an Interface 2 cartridge | Put the 16 KB `.ROM` into the `zx/roms` folder, insert it into **Cartridge** on the 128K or +2: the Spectrum starts again with it; **Eject** brings the menu back |
 | Copy files from a computer | Drop them onto the web page (ZIP files are unpacked), or `curl -T game.tzx http://spectrum.local/disks/` |
 
 Tapes, disks and snapshots live in the `zx` folder on the SD card. The

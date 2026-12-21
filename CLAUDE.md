@@ -3,7 +3,7 @@
 A ZX Spectrum (Z80 with the ULA's contention, ULA, AY, 128K/+3 paging; the
 +3's uPD765, a Beta 128 with TR-DOS on the 128K and +2) on an ESP32-S3
 board with a 1024x600 touch LCD. Bluetooth keyboard, tapes (TAP, TZX),
-disks (DSK, TRD, SCL), snapshots (SNA, Z80), an LVGL setup screen, a web
+disks (DSK, TRD, SCL), snapshots (SNA, Z80), Interface 2 ROM cartridges, an LVGL setup screen, a web
 page for images and live status. ESP-IDF v5.5.6, C.
 
 The board side (tasks, LCD, touch, SD, WiFi, BLE, setup screen, web page,
@@ -44,7 +44,7 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
 - `../esp32emu/tools/emu_console.py PORT log N | screenshot F.png | lcd F.png | send "cmd" ... | info | reset`
   with the IDF venv's Python (`-I`). One touch per `send` call.
 - `curl http://spectrum.local/api/status`; disks: see `../esp32emu/README.md`
-  (drives 1 A:, 2 B:, 3 Tape, 4 Snapshot).
+  (drives 1 A:, 2 B:, 3 Tape, 4 Snapshot, 5 Cartridge).
 - The web page's machine card (`status()`, `main/main.c`) shows the state
   now: the Z80's interrupt mode (IM 2's I), the ROM at $0000 (TR-DOS, all
   RAM), `$7FFD`/`$1FFD` and the banks, the screen shown and the border,
@@ -161,13 +161,22 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   Beta 128: the +3). One without AY state (SNA, Z80 v1) resets the AY:
   loaded over a running machine, the last snapshot's tone played on.
 - `input.c`: queue, matrix, typing (3 frames down, 3 up), joystick types.
+- Interface 2 (`zx.c`, 2026-12-21): a 16 KB ROM cartridge (`.rom`, exactly
+  16384 bytes) takes $0000-$3FFF over whichever ROM `$7FFD` selects, as the
+  interface's ROMCS does, and starts at reset; on the 128 and +2 only (the
+  +2A/+3 replaced ROMCS with ROM1OE/ROM2OE: it stays inserted, unmapped,
+  and `main.c` refuses a new one there). While mapped: no tape traps, no
+  TR-DOS (neither ROM is there), no snapshots (`snap.c` refuses). Its
+  joystick ports are `input.c`'s Sinclair type. The drive takes `.rom`
+  files in `zx/roms` that aren't the machine's own ROM names (both are 16
+  KB: only the drive says which), and resets on insert and eject.
 
 ## Persistent state
 
 - NVS `zx`: `model`, `joystick` (F11 cycles it), `tape_fast`. NVS
-  `zxdisks`: `disk_a`..`disk_d` (A:, B:, tape, snapshot).
+  `zxdisks`: `disk_a`..`disk_e` (A:, B:, tape, snapshot, cartridge).
 - SD card: `zx/` (all images; made if missing), `zx/roms/` (overrides of
-  the flashed ROMs).
+  the flashed ROMs, and Interface 2 cartridges).
   Until 2026-11-17 a shared `roms/`: esp32emu's `tools/sd_folders.ps1`
   moves an old card's files.
 - A snapshot "in the drive" loads when inserted and again at every start.
@@ -329,6 +338,17 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
   order: keep them sorted by frame (a line before a later one waits for
   it: screenshots listed after the keys all came out at the last key's
   frame).
+- **Interface 2** (`tools/cartcheck.py test build/zx_host roms`; `make
+  <dir>` writes the fixtures; the host's `ZX_CART=<rom>` and the script's
+  `cart <path>|eject`): a made cartridge that selects ROM 1 then ROM 0 and
+  reads its own marker at $0100 each time, the border green when both did:
+  the 128 and +2 run it from reset, a reset runs it again, eject brings the
+  128's ROM back, inserted later it maps after the reset, the +3 doesn't
+  map it, an 8 KB file is refused, a snapshot is refused over it (13
+  checks). Mapping it only with ROM 1 selected fails 8; mapping it on the
+  +3 fails the +3's. sdlzx (2026-12-21, headless): from the command line
+  into Cartridge (the green border), `F 4` ejects to the 128's menu, `F 4
+  <name>` back, the +3 its own menu with the web status "not seen".
 - **TZX CSW blocks**: `make -C components/zx/host tapetest`
   (`tools/tzxcheck.py test`; `make <dir>` writes the fixtures): the same
   pulse train as $13 blocks, CSW RLE, Z-RLE and bare deflate (the four
@@ -469,7 +489,8 @@ bash -c '. $IDF_PATH/export.sh >/dev/null 2>&1; \
 
 ## Open items
 
-- No 48K model, no clones, no Interface 1/Microdrive, no printer.
+- No 48K model, no clones, no Interface 1/Microdrive, no printer. Interface
+  2 cartridges tried only with made ones (no dumps of Sinclair's), not on the boards.
 - Contention without internal cycles; screen changes within a line show
   from the next line.
 - No rotation timing in the floppy controllers; SCL read-only.

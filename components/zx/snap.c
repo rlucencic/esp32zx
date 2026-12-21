@@ -264,6 +264,11 @@ static bool has_ext(const char *name, const char *ext)
 
 bool zx_snapshot_load(const char *path)
 {
+    if (zx_cart_mapped()) {
+        /* a snapshot runs on the Spectrum's own ROM, which the cartridge hides */
+        ZX_LOG("no snapshots with an Interface 2 cartridge in: %s", path);
+        return false;
+    }
     FILE *fp = fopen(path, "rb");
     if (fp == NULL) {
         return false;
