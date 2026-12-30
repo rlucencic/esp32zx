@@ -23,6 +23,7 @@ typedef enum {
     ZX_MODEL_128,               /* Sinclair ZX Spectrum 128 */
     ZX_MODEL_PLUS2,             /* Amstrad (grey) +2: the 128 with a tape deck */
     ZX_MODEL_PLUS3,             /* +3: +2A hardware and a disk drive */
+    ZX_MODEL_48K,               /* Sinclair ZX Spectrum 48K (locked paging, 48K ROM) */
     ZX_MODEL_COUNT
 } zx_model_t;
 

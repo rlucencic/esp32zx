@@ -227,14 +227,15 @@ void zx_reset(void)
 {
     z80_reset();
     z80.t = 0;
-    zx.p7ffd = zx.p1ffd = 0;
+    zx.p7ffd = zx.cfg.model == ZX_MODEL_48K ? 0x30 : 0;
+    zx.p1ffd = 0;
     zx.ula_out = 0;
     /* A Beta 128 with a disk in A: boots TR-DOS, which wants the 48 BASIC
      * ROM behind it
      */
     zx.trdos_active = !zx.plus3 && zx.cfg.trdos && beta_has_disk(0) && !zx_cart_mapped();
     if (zx.trdos_active) {
-        zx.p7ffd = 0x10;
+        zx.p7ffd |= 0x10;
     }
     mem_update();
     ula_reset();
@@ -303,7 +304,8 @@ bool zx_init(const zx_config_t *config)
     memset(config->ram, 0, ZX_RAM_SIZE);
     audio_init();
     zx_reset();
-    s_dbg.name = zx.plus3 ? "ZX Spectrum +3" : "ZX Spectrum 128K";
+    s_dbg.name = zx.plus3 ? "ZX Spectrum +3" :
+                 config->model == ZX_MODEL_48K ? "ZX Spectrum 48K" : "ZX Spectrum 128K";
     emudbg_set_machine(&s_dbg);
     return true;
 }
