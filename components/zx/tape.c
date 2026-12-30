@@ -403,6 +403,64 @@ static void rewind_state(void)
     t.hold = t.held = false;
 }
 
+/* Wrap a standalone .CSW v1/v2 file into a single-block TZX ($18) buffer so
+ * the existing TZX CSW player (RLE and Z-RLE) handles it directly.
+ */
+static uint8_t *wrap_csw(const uint8_t *raw, size_t raw_size, size_t *out_size)
+{
+    if (raw_size < 32 || memcmp(raw, "Compressed Square Wave\x1A", 23) != 0) {
+        return NULL;
+    }
+    uint8_t major = raw[23];
+    uint32_t rate = 0, pulses = 0;
+    uint8_t type = 0;
+    size_t hdr_len = 0;
+    if (major == 1) {
+        rate = (uint32_t)raw[25] | ((uint32_t)raw[26] << 8);
+        type = raw[27];
+        hdr_len = 32;
+    } else if (major == 2 && raw_size >= 52) {
+        rate = (uint32_t)raw[25] | ((uint32_t)raw[26] << 8) | ((uint32_t)raw[27] << 16) | ((uint32_t)raw[28] << 24);
+        pulses = (uint32_t)raw[29] | ((uint32_t)raw[30] << 8) | ((uint32_t)raw[31] << 16) | ((uint32_t)raw[32] << 24);
+        type = raw[33];
+        hdr_len = 52u + raw[35];
+    } else {
+        return NULL;
+    }
+    if (rate == 0 || rate > 0xFFFFFFu || (type != 1 && type != 2) || hdr_len >= raw_size) {
+        return NULL;
+    }
+    size_t payload = raw_size - hdr_len;
+    size_t total = 10u + 5u + CSW_HEADER + payload;
+    if (total > MAX_TAPE) {
+        return NULL;
+    }
+    uint8_t *tzx = zx_malloc(total);
+    if (!tzx) {
+        return NULL;
+    }
+    memcpy(tzx, "ZXTape!\x1A\x01\x14", 10);
+    uint8_t *b = tzx + 10;
+    uint32_t blen = (uint32_t)(CSW_HEADER + payload);
+    b[0] = 0x18;
+    b[1] = (uint8_t)blen;
+    b[2] = (uint8_t)(blen >> 8);
+    b[3] = (uint8_t)(blen >> 16);
+    b[4] = (uint8_t)(blen >> 24);
+    b[5] = 0xE8; b[6] = 0x03;                   /* 1000 ms pause after block */
+    b[7] = (uint8_t)rate;
+    b[8] = (uint8_t)(rate >> 8);
+    b[9] = (uint8_t)(rate >> 16);
+    b[10] = type;
+    b[11] = (uint8_t)pulses;
+    b[12] = (uint8_t)(pulses >> 8);
+    b[13] = (uint8_t)(pulses >> 16);
+    b[14] = (uint8_t)(pulses >> 24);
+    memcpy(b + 5 + CSW_HEADER, raw + hdr_len, payload);
+    *out_size = total;
+    return tzx;
+}
+
 bool zx_tape_insert(const char *path)
 {
     FILE *fp = fopen(path, "rb");
@@ -420,9 +478,21 @@ bool zx_tape_insert(const char *path)
     }
     fclose(fp);
     free_tape();
+    bool tzx = has_ext(path, ".tzx");
+    if (size >= 32 && memcmp(data, "Compressed Square Wave\x1A", 23) == 0) {
+        size_t tzx_size = 0;
+        uint8_t *wrapped = wrap_csw(data, (size_t)size, &tzx_size);
+        free(data);
+        if (!wrapped) {
+            return false;
+        }
+        data = wrapped;
+        size = (long)tzx_size;
+        tzx = true;
+    }
     s_tape.data = data;
     s_tape.size = size;
-    s_tape.tzx = has_ext(path, ".tzx");
+    s_tape.tzx = tzx;
     if (!index_blocks(&s_tape)) {
         free_tape();
         return false;
