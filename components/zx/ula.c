@@ -28,6 +28,7 @@ int ula_next_t;
 static int s_start;                     /* first contended T-state = paper line 0 */
 static uint8_t *s_table;                /* contention by T-state */
 static int s_next_line;                 /* next paper line to draw */
+static int s_next_col;                  /* next column (0..31) on s_next_line */
 static uint32_t s_signature;
 
 static uint8_t s_border;                /* now */
@@ -94,26 +95,44 @@ void ula_reset(void)
 
 /* ---- Paper ---- */
 
-static void draw_paper_line(int line)
+/* Draw columns [c0, c1) of paper line `line` from the currently active screen bank */
+static void draw_paper_cols(int line, int c0, int c1)
 {
     const uint8_t *screen = zx.cfg.ram + ((zx.p7ffd & 0x08) ? 7 : 5) * 0x4000;
     const uint8_t *bitmap = screen + (((line & 0xC0) << 5) | ((line & 7) << 8) | ((line & 0x38) << 2));
     const uint8_t *attr = screen + 0x1800 + (line >> 3) * 32;
     uint8_t *cache = s_cache[line];
     uint8_t flash = (zx.frames >> 4) & 1;
-    bool any_flash = false;
-    for (int i = 0; i < 32; i++) {
-        any_flash |= attr[i] & 0x80;
+    if (c0 == 0 && c1 == 32) {
+        bool any_flash = false;
+        for (int i = 0; i < 32; i++) {
+            any_flash |= attr[i] & 0x80;
+        }
+        uint8_t phase = any_flash ? flash : 0;
+        if (cache[64] == phase && memcmp(cache, bitmap, 32) == 0 && memcmp(cache + 32, attr, 32) == 0) {
+            return;
+        }
+        memcpy(cache, bitmap, 32);
+        memcpy(cache + 32, attr, 32);
+        cache[64] = phase;
+    } else {
+        /* Mid-scanline update: invalidate whole-line cache and compare per-column */
+        bool changed = false;
+        for (int i = c0; i < c1; i++) {
+            if (cache[i] != bitmap[i] || cache[32 + i] != attr[i] || ((attr[i] & 0x80) && cache[64] != flash)) {
+                changed = true;
+                break;
+            }
+        }
+        if (!changed) {
+            return;
+        }
+        memcpy(cache + c0, bitmap + c0, (size_t)(c1 - c0));
+        memcpy(cache + 32 + c0, attr + c0, (size_t)(c1 - c0));
+        cache[64] = flash;
     }
-    uint8_t phase = any_flash ? flash : 0;
-    if (cache[64] == phase && memcmp(cache, bitmap, 32) == 0 && memcmp(cache + 32, attr, 32) == 0) {
-        return;
-    }
-    memcpy(cache, bitmap, 32);
-    memcpy(cache + 32, attr, 32);
-    cache[64] = phase;
-    uint16_t *dst = zx.cfg.frame + (BORDER_Y + line) * ZX_SCREEN_WIDTH + BORDER_X;
-    for (int i = 0; i < 32; i++) {
+    uint16_t *dst = zx.cfg.frame + (BORDER_Y + line) * ZX_SCREEN_WIDTH + BORDER_X + c0 * 8;
+    for (int i = c0; i < c1; i++) {
         uint8_t a = attr[i], b = bitmap[i];
         if ((a & 0x80) && flash) {
             b = ~b;
@@ -130,10 +149,45 @@ static void draw_paper_line(int line)
 
 void ula_run(int t)
 {
+#ifndef ESP_PLATFORM
+    /* Desktop builds step every 2 columns (8 T-states = 16 pixels) across each
+     * paper line so mid-scanline attribute / screen-bank multicolour demos work.
+     */
+    while (s_next_line < PAPER_LINES) {
+        int line_t = s_start + s_next_line * LINE_T;
+        if (t < line_t + s_next_col * 4) {
+            break;
+        }
+        int col = (t - line_t) / 4 + 1;
+        if (col > 32) {
+            col = 32;
+        }
+        if (col > s_next_col) {
+            draw_paper_cols(s_next_line, s_next_col, col);
+            s_next_col = col;
+        }
+        if (s_next_col >= 32) {
+            s_next_line++;
+            s_next_col = 0;
+        } else {
+            break;
+        }
+    }
+    if (s_next_line < PAPER_LINES) {
+        int next_col = s_next_col + 2;
+        if (next_col > 32) {
+            next_col = 32;
+        }
+        ula_next_t = s_start + s_next_line * LINE_T + (s_next_col == 0 ? 0 : next_col * 4);
+    } else {
+        ula_next_t = INT_MAX;
+    }
+#else
     while (s_next_line < PAPER_LINES && s_start + s_next_line * LINE_T <= t) {
-        draw_paper_line(s_next_line++);
+        draw_paper_cols(s_next_line++, 0, 32);
     }
     ula_next_t = s_next_line < PAPER_LINES ? s_start + s_next_line * LINE_T : INT_MAX;
+#endif
 }
 
 /* ---- Border ---- */
@@ -193,6 +247,7 @@ static void draw_border(void)
 void ula_frame_start(void)
 {
     s_next_line = 0;
+    s_next_col = 0;
     ula_next_t = s_start;
     s_ev_n = 0;
     s_border_at_start = s_border;
