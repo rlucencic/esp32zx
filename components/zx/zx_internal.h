@@ -37,6 +37,7 @@ typedef struct {
     bool plus3;                 /* +2A/+3 hardware (paging, contention, FDC) */
     uint8_t p7ffd, p1ffd;
     bool trdos_active;          /* the Beta 128's ROM is paged in */
+    bool if1_active;            /* the Interface 1 shadow ROM is paged in */
     uint8_t ula_out;            /* last write to port $FE */
     uint64_t clock;             /* T-states since power-on at this frame's start */
     uint32_t frames;

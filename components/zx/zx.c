@@ -93,9 +93,227 @@ const char *zx_cart_path(void)
     return s_cart.rom != NULL ? s_cart.path : NULL;
 }
 
+/* ---- Interface 1 / Microdrive (.MDR, 254 sectors x 543 bytes + WP byte) ---- */
+
+#define MDR_SECTORS     254
+#define MDR_SEC_BYTES   543
+#define MDR_RAW_BYTES   (12 + 15 + 12 + 528)   /* 567 bytes per sector with preambles */
+
+static struct {
+    uint8_t *data;              /* ZX_MDR_BYTES when inserted */
+    char path[256];
+    bool read_only, dirty;
+    uint8_t motors;             /* 8-drive shift register (bit 0 = MDV1) */
+    uint8_t ctrl;               /* last write to port $EF */
+    int sector, pos;            /* head position on MDV1 loop */
+    int wr_stage;               /* 0=wait sync, 1=writing header, 2=writing data */
+    int wr_zeros, wr_ffs, wr_idx;
+} s_mdr;
+
+bool zx_mdr_insert(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+    long size = -1;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        size = ftell(f);
+    }
+    if (size != (long)ZX_MDR_BYTES || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return false;
+    }
+    uint8_t *buf = zx_malloc(ZX_MDR_BYTES);
+    if (!buf || fread(buf, 1, ZX_MDR_BYTES, f) != ZX_MDR_BYTES) {
+        free(buf);
+        fclose(f);
+        return false;
+    }
+    fclose(f);
+    zx_mdr_eject();
+    s_mdr.data = buf;
+    snprintf(s_mdr.path, sizeof(s_mdr.path), "%s", path);
+    FILE *rw = fopen(path, "r+b");
+    s_mdr.read_only = (rw == NULL) || (buf[ZX_MDR_BYTES - 1] != 0);
+    if (rw) {
+        fclose(rw);
+    }
+    s_mdr.dirty = false;
+    s_mdr.sector = 0;
+    s_mdr.pos = 0;
+    s_mdr.wr_stage = 0;
+    return true;
+}
+
+bool zx_mdr_flush(void)
+{
+    if (!s_mdr.data || !s_mdr.dirty || s_mdr.read_only) {
+        return true;
+    }
+    FILE *f = fopen(s_mdr.path, "r+b");
+    if (!f) {
+        return false;
+    }
+    bool ok = fwrite(s_mdr.data, 1, ZX_MDR_BYTES, f) == ZX_MDR_BYTES;
+    ok = (fclose(f) == 0) && ok;
+    if (ok) {
+        s_mdr.dirty = false;
+    }
+    return ok;
+}
+
+void zx_mdr_eject(void)
+{
+    zx_mdr_flush();
+    free(s_mdr.data);
+    s_mdr.data = NULL;
+    s_mdr.path[0] = 0;
+    s_mdr.dirty = false;
+    s_mdr.read_only = false;
+    s_mdr.sector = s_mdr.pos = 0;
+}
+
+const char *zx_mdr_path(void)
+{
+    return s_mdr.data ? s_mdr.path : NULL;
+}
+
+bool zx_mdr_write_protected(void)
+{
+    return !s_mdr.data || s_mdr.read_only;
+}
+
+bool zx_mdr_dirty(void)
+{
+    return s_mdr.data && s_mdr.dirty;
+}
+
+bool zx_mdr_create(const char *path)
+{
+    FILE *f = fopen(path, "wbx");
+    if (!f) {
+        return false;
+    }
+    uint8_t *buf = zx_calloc(1, ZX_MDR_BYTES);
+    if (!buf) {
+        fclose(f);
+        remove(path);
+        return false;
+    }
+    bool ok = fwrite(buf, 1, ZX_MDR_BYTES, f) == ZX_MDR_BYTES;
+    ok = (fclose(f) == 0) && ok;
+    free(buf);
+    if (!ok) {
+        remove(path);
+    }
+    return ok;
+}
+
+static void mdr_advance(void)
+{
+    if (++s_mdr.pos >= MDR_RAW_BYTES) {
+        s_mdr.pos = 0;
+        if (++s_mdr.sector >= MDR_SECTORS) {
+            s_mdr.sector = 0;
+        }
+    }
+}
+
+static uint8_t if1_in(uint16_t port)
+{
+    uint8_t sel = (port >> 3) & 3;
+    if (sel == 1) {                     /* $EF: status */
+        uint8_t st = 0xF8;              /* DTR/NET/unused high */
+        if ((s_mdr.motors & 1) && s_mdr.data) {
+            if (!s_mdr.read_only) {
+                st |= 0x01;             /* bit 0 = 1: writable */
+            }
+            bool gap = (s_mdr.pos < 12) || (s_mdr.pos >= 27 && s_mdr.pos < 39);
+            bool sync = (s_mdr.pos == 10 || s_mdr.pos == 11 || s_mdr.pos == 37 || s_mdr.pos == 38);
+            if (!sync) st |= 0x02;      /* bit 1 = 0: SYNC */
+            if (!gap)  st |= 0x04;      /* bit 2 = 0: GAP */
+            mdr_advance();
+        } else {
+            st |= 0x06;                 /* no sync, no gap when motor off */
+        }
+        return st;
+    }
+    if (sel == 0) {                     /* $E7: Microdrive data */
+        if (!(s_mdr.motors & 1) || !s_mdr.data) {
+            return 0xFF;
+        }
+        const uint8_t *sec = s_mdr.data + (size_t)s_mdr.sector * MDR_SEC_BYTES;
+        uint8_t b = 0x00;
+        if (s_mdr.pos < 10 || (s_mdr.pos >= 27 && s_mdr.pos < 37)) {
+            b = 0x00;
+        } else if (s_mdr.pos < 12 || (s_mdr.pos >= 37 && s_mdr.pos < 39)) {
+            b = 0xFF;
+        } else if (s_mdr.pos < 27) {
+            b = sec[s_mdr.pos - 12];
+        } else {
+            b = sec[15 + (s_mdr.pos - 39)];
+        }
+        mdr_advance();
+        return b;
+    }
+    return 0xFF;                        /* $F7: RS-232/Net */
+}
+
+static void if1_out(uint16_t port, uint8_t v)
+{
+    uint8_t sel = (port >> 3) & 3;
+    if (sel == 1) {                     /* $EF: control */
+        if (!(s_mdr.ctrl & 0x02) && (v & 0x02)) {
+            /* Rising edge of COM CLK shifts inverted COM DATA into motor register */
+            s_mdr.motors = (uint8_t)(((s_mdr.motors << 1) | (!(v & 0x01) ? 1 : 0)) & 0xFF);
+        }
+        if ((v & 0x04) && !(s_mdr.ctrl & 0x04)) {
+            s_mdr.wr_stage = 0;         /* switched back to read */
+        }
+        s_mdr.ctrl = v;
+    } else if (sel == 0) {              /* $E7: Microdrive write */
+        if (!(s_mdr.motors & 1) || !s_mdr.data || s_mdr.read_only || (s_mdr.ctrl & 0x04)) {
+            return;
+        }
+        uint8_t *sec = s_mdr.data + (size_t)s_mdr.sector * MDR_SEC_BYTES;
+        if (s_mdr.wr_stage == 0) {
+            if (v == 0x00) {
+                s_mdr.wr_zeros++;
+                s_mdr.wr_ffs = 0;
+            } else if (v == 0xFF && s_mdr.wr_zeros >= 4) {
+                if (++s_mdr.wr_ffs == 2) {
+                    s_mdr.wr_stage = (s_mdr.pos < 27) ? 1 : 2;
+                    s_mdr.wr_idx = 0;
+                    s_mdr.wr_zeros = s_mdr.wr_ffs = 0;
+                }
+            } else {
+                s_mdr.wr_zeros = s_mdr.wr_ffs = 0;
+            }
+        } else if (s_mdr.wr_stage == 1) {
+            sec[s_mdr.wr_idx++] = v;
+            s_mdr.dirty = true;
+            if (s_mdr.wr_idx >= 15) {
+                s_mdr.wr_stage = 0;
+                s_mdr.pos = 27;
+            }
+        } else if (s_mdr.wr_stage == 2) {
+            sec[15 + s_mdr.wr_idx++] = v;
+            s_mdr.dirty = true;
+            if (s_mdr.wr_idx >= 528) {
+                s_mdr.wr_stage = 0;
+                s_mdr.pos = 0;
+                if (++s_mdr.sector >= MDR_SECTORS) {
+                    s_mdr.sector = 0;
+                }
+            }
+        }
+    }
+}
+
 bool zx_basic_rom(void)
 {
-    if (zx.trdos_active || (zx.plus3 && (zx.p1ffd & 1)) || zx_cart_mapped()) {
+    if (zx.trdos_active || zx.if1_active || (zx.plus3 && (zx.p1ffd & 1)) || zx_cart_mapped()) {
         return false;
     }
     return rom_number() == (zx.plus3 ? 3 : 1);
@@ -115,6 +333,7 @@ void mem_update(void)
     for (int i = 0; i < 4; i++) {
         if (banks[i] < 0) {
             const uint8_t *rom = zx_cart_mapped() ? s_cart.rom :
+                                 zx.if1_active ? zx.cfg.if1_rom :
                                  zx.trdos_active ? zx.cfg.trdos : zx.cfg.rom + rom_number() * ZX_ROM_SIZE;
             z80_rd[i] = (uint8_t *)rom;
             z80_wr[i] = s_rom_sink;
@@ -151,6 +370,9 @@ static uint8_t ZX_HOT io_in(uint16_t port, int at)
         return input_rows(port >> 8) | 0xA0 | (ear ? 0x40 : 0);
     }
     uint8_t lo = port & 0xFF;
+    if (zx.cfg.if1_rom && !zx.plus3 && (lo & 0x07) == 0x07 && (lo & 0x18) != 0x18) {
+        return if1_in(port);
+    }
     if (zx.trdos_active && beta_port(port)) {
         return beta_in(port);
     }
@@ -187,6 +409,10 @@ static void ZX_HOT io_out(uint16_t port, uint8_t v, int at)
         if (changed & 0x18) {
             beeper(((v >> 3) & 2) | ((v >> 3) & 1), t + 1);
         }
+    }
+    if (zx.cfg.if1_rom && !zx.plus3 && (port & 0x07) == 0x07 && (port & 0x18) != 0x18) {
+        if1_out(port, v);
+        return;
     }
     if (zx.trdos_active && beta_port(port)) {
         beta_out(port, v);
@@ -234,6 +460,10 @@ void zx_reset(void)
      * ROM behind it
      */
     zx.trdos_active = !zx.plus3 && zx.cfg.trdos && beta_has_disk(0) && !zx_cart_mapped();
+    zx.if1_active = false;
+    s_mdr.motors = 0;
+    s_mdr.ctrl = 0;
+    s_mdr.wr_stage = 0;
     if (zx.trdos_active) {
         zx.p7ffd |= 0x10;
     }
@@ -334,10 +564,11 @@ void ZX_HOT zx_run_frame(void)
     input_frame();
     ula_frame_start();
     bool beta = zx.cfg.trdos != NULL;
+    bool if1 = zx.cfg.if1_rom != NULL && !zx.plus3 && !zx_cart_mapped();
     while (z80.t < ZX_FRAME_T) {
         z80.int_line = z80.t < zx.int_len;
         uint16_t pc = z80.pc.w;
-        if (beta) {
+        if (beta && !zx.if1_active) {
             if (zx.trdos_active) {
                 if (pc >= 0x4000) {
                     zx.trdos_active = false;
@@ -358,6 +589,15 @@ void ZX_HOT zx_run_frame(void)
             z80.t += n * 4;
         } else {
             z80.t += z80_step();
+            if (if1) {
+                if (!zx.if1_active && !zx.trdos_active && zx_basic_rom() && (pc == 0x0008 || pc == 0x1708)) {
+                    zx.if1_active = true;
+                    mem_update();
+                } else if (zx.if1_active && pc == 0x0700) {
+                    zx.if1_active = false;
+                    mem_update();
+                }
+            }
         }
         if (z80.t >= ula_next_t) {
             ula_run(z80.t);

@@ -47,6 +47,8 @@ typedef struct {
     const uint8_t *rom;
     /* TR-DOS for the Beta 128 interface (16 KB, 128K and +2); NULL: none */
     const uint8_t *trdos;
+    /* Interface 1 shadow ROM (16 KB buffer with 8 KB if1.rom mirrored); NULL: none */
+    const uint8_t *if1_rom;
     /* ZX_SCREEN_WIDTH x ZX_SCREEN_HEIGHT RGB565 pixels */
     uint16_t *frame;
 } zx_config_t;
@@ -138,6 +140,16 @@ void zx_disk_eject(int drive);
 const char *zx_disk_path(int drive);        /* NULL when empty */
 bool zx_disk_write_protected(int drive);
 bool zx_disk_dirty(void);
+
+/* ---- Interface 1 / Microdrive (.MDR cartridges, 137,923 bytes) ---- */
+#define ZX_MDR_BYTES            137923u
+bool zx_mdr_insert(const char *path);
+void zx_mdr_eject(void);
+const char *zx_mdr_path(void);
+bool zx_mdr_write_protected(void);
+bool zx_mdr_dirty(void);
+bool zx_mdr_flush(void);
+bool zx_mdr_create(const char *path);
 void zx_disk_flush(void);
 
 /* A formatted blank disk: ZX_TRD_BYTES (TR-DOS, 80 tracks, two sides) or
